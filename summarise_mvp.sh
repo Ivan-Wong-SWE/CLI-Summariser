@@ -1,10 +1,13 @@
 #!/usr/bin/bash
 
-# set -euo pipefail
+set -euo pipefail
 
 pdf="$1"
+# https://huggingface.co/unsloth/Qwen3-4B-GGUF
 model="llama.cpp/models/Qwen3-4B-UD-Q4_K_XL.gguf"
-# model="/home/ivan/CLI-Summariser/llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf"
+
+# https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF
+# model="llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf"
 llama_bin="./llama.cpp/build/bin/llama-cli"
 
 content=$(pdftotext "$pdf" -)
