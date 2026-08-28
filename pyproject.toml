@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdfsum"
+version = "0.1.0"
+description = "A CLI summarizer project"
+readme = "README.md"
+authors = [
+    {name = "Ivan W.", email = "iwong662905@gmail.com"},
+]
+license = "MIT"
+dependencies = [
+    "click",
+    "pydantic",
+]
+
+[project.scripts]
+summary-cli = "src:summariser"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+packages = ["pdfsum"]
