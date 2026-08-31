@@ -7,8 +7,9 @@ from pypdf import PdfReader
 class TextExtractError(RuntimeError):
     """Raised when extraction fails."""
 
-def extract_text():
+# def extract_text():
 
+# Simple function checking if it is a valid url
 def _is_url(source: str) -> bool:
     try: 
         parsed = urlparse(source)
@@ -16,6 +17,7 @@ def _is_url(source: str) -> bool:
     except:
         return False
 
+# Low level, not using requests as to not bloat
 def _extract_from_url(url: str) -> str:
     try:
         text = urllib.request.urlopen(url)
@@ -29,6 +31,18 @@ def _extract_from_url(url: str) -> str:
 
     return text
 
-# def _extract_from_pdf(pdf_path: Path) -> str:
+def _extract_from_pdf(pdf_path: Path) -> str:
+    try:
+        reader = PdfReader(pdf_path)
+        text = ""
+        for page in reader.pages:
+            text += page.extract_text() + "\n"
+    except Exception as e:
+        raise TextExtractError(f"Error extracting text from {pdf_path}: e") from e
+
+    if not text and not text.strip():
+        raise TextExtractError("No content extracted from pdf")
+
+    return text
 
 # def _extract_from_text_file(file_path: Path) -> str:
