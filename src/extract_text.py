@@ -45,4 +45,17 @@ def _extract_from_pdf(pdf_path: Path) -> str:
 
     return text
 
-# def _extract_from_text_file(file_path: Path) -> str:
+# Works for .txt, .md, etc
+def _extract_from_text_file(file_path: Path) -> str:
+    try:
+        text = ""
+        with open(file_path, "r") as file:
+            for line in file:
+                text += line
+    except Exception as e:
+        raise TextExtractError(f"Error extracting text from {file_path}: e") from e
+
+    if not text and not text.strip():
+        raise TextExtractError("No content extracted from text file")
+
+    return text
