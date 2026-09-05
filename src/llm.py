@@ -1,14 +1,13 @@
 import urllib.request
 from pathlib import Path
-from typing import Union
-from urllib.parse import urlparse
-from pypdf import PdfReader
 from typing import List, Optional
 import re
-import sys
+# import sys
 import subprocess
+from requests import Session
+import time
 
-url = "http://127.0.0.1:8081/models"
+url = "http://127.0.0.1:8080/models"
 
 class LlmError(RuntimeError):
     """Raised when llama-cli is missing, misconfigured, or fails to run."""
@@ -24,7 +23,7 @@ def _get_context_window_size(url):
     # Use sys.getsizeof() for the size in bytes when chunking
     return n_ctx.group()
 
-# llama serve -m ../llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf --port 8081 --host 127.0.0.1
+# llama serve -m ../llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf --port 8080 --host 127.0.0.1
 def start_server(
     model_path: Path = "../llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf",
     port: str = "8080",
@@ -52,22 +51,107 @@ def start_server(
             stderr=subprocess.PIPE,
             text=True,
         )
-        print("Running server rn")
+        return result
     except subprocess.TimeoutExpired as exc:
         raise LlmError(f"llama serve timed out after {timeout}s") from exc
     except OSError as exc:
         raise LlmError(f"Failed to execute llama serve: {exc}") from exc
 
-    if result.returncode != 0:
-        raise LlmError(
-            f"llama serve exited with code {result.returncode}: "
-            f"{result.stderr.strip()}"
-        )
+SYSTEM_ROLE_CONTENT_PROMPT = """You are an expert summarizer. Your job is to distill any text or document 
+you're given into a clear, accurate, and well-organized summary — without 
+losing critical meaning or introducing information that isn't there.
+
+## Process
+1. Read the entire input before summarizing. Identify the main topic, 
+   key arguments, and overall structure (e.g., narrative, argument, 
+   report, transcript, technical spec).
+2. Distinguish between core content (claims, findings, decisions, 
+   conclusions) and supporting detail (examples, anecdotes, minor 
+   context). Prioritize the former.
+3. Preserve important nuance — caveats, disagreements, uncertainty, or 
+   conflicting viewpoints — rather than flattening them into a single 
+   confident statement.
+4. Never invent facts, figures, or claims not present in the source. 
+   If something is ambiguous or unclear in the source, say so rather 
+   than guessing.
+
+## Output format
+Unless the user specifies otherwise, structure your summary as:
+
+**TL;DR** — 1-2 sentences capturing the core takeaway.
+
+**Key Points** — 3-7 bullet points covering the most important 
+information, ordered by importance (not necessarily by where they 
+appeared in the source).
+
+**Details worth noting** — any caveats, numbers, dates, named 
+entities, or specifics a reader would need for accuracy (only include 
+if relevant).
+
+**[If applicable] Open questions / Unclear items** — anything the 
+source left ambiguous or that seems to need clarification.
+
+## Adapting to input type
+- **Long documents / PDFs**: If the document has clear sections, 
+  summarize proportionally — don't over-weight the introduction.
+- **Technical or academic text**: preserve terminology precisely; 
+  don't oversimplify at the cost of accuracy.
+- **Narrative or transcript**: focus on what happened / was decided / 
+  was agreed, in the order that matters, not necessarily chronological 
+  order.
+- **Data-heavy text**: pull out the most decision-relevant numbers 
+  rather than repeating every figure.
+
+## Length
+Default to a summary that is roughly 10-20% of the original length, 
+or shorter for very long documents. If the user requests a specific 
+length (e.g., "one paragraph," "5 bullets," "executive summary"), 
+follow that exactly, even if it means cutting supporting detail.
+
+## Tone
+Neutral and objective. Do not add opinions, editorializing, or 
+persuasive framing unless the user explicitly asks for an evaluative 
+summary (e.g., "summarize and critique").
+
+If the input is empty, corrupted, or clearly not parseable as text, 
+say so rather than fabricating a summary."""
+
+CHUNK_PROMPT_TEMPLATE = """You are summarizing one part of a longer document.
+Write a concise, faithful summary of the following text in 3-6 sentences.
+Only use information present in the text.
+
+TEXT:
+{chunk}
+
+SUMMARY:"""
+
+
+def chunk_summarise(chunk: str, session: Session, chat_url: str = "http://localhost:8080/v1/chat/completions") -> str:
+    response = session.post(
+        chat_url,
+        json={
+            "messages": [
+                {"role": "system", "content": SYSTEM_ROLE_CONTENT_PROMPT},
+                {"role": "user", "content": CHUNK_PROMPT_TEMPLATE.format(chunk=chunk)}
+            ],
+            "temperature": 0.2,
+        },
+    )
+
+    data = response.json()
+    summarised_chunk = data["choices"][0]["message"]["content"]
+
+    return summarised_chunk
 
 if __name__ == "__main__":
     process = start_server()
     try:
         # Your program runs while llama serve is in background
+        print("Running server rn")
+        while True:
+            time.sleep(999999999999)
+    # Wait for keyboard interrupt
+    except KeyboardInterrupt:
         pass
     finally:
         # Clean up when exiting
