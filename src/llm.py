@@ -143,6 +143,37 @@ def chunk_summarise(chunk: str, session: Session, chat_url: str = "http://localh
 
     return summarised_chunk
 
+REDUCE_PROMPT_TEMPLATE = """You are maintaining a running summary of a document as new partial summaries arrive.
+
+PREVIOUS RUNNING SUMMARY:
+{previous_summary}
+
+NEW PARTIAL SUMMARIES TO INCORPORATE:
+{batch_summaries}
+
+Write an updated running summary that merges the previous summary with the
+new partial summaries above. Be concise, avoid repeating the same point
+twice, and do not drop any distinct fact.
+
+UPDATED SUMMARY:"""
+
+def reduce_chunk_summarise(chunk: str, session: Session, chat_url: str = "http://localhost:8080/v1/chat/completions") -> str:
+    response = session.post(
+        chat_url,
+        json={
+            "messages": [
+                {"role": "system", "content": SYSTEM_ROLE_CONTENT_PROMPT},
+                {"role": "user", "content": REDUCE_PROMPT_TEMPLATE.format(chunk=chunk)}
+            ],
+            "temperature": 0.2,
+        },
+    )
+
+    data = response.json()
+    summarised_chunk = data["choices"][0]["message"]["content"]
+
+    return summarised_chunk
+
 if __name__ == "__main__":
     process = start_server()
     try:
