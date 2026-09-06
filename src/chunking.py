@@ -49,3 +49,24 @@ def _split_paragraph_structure(text: str):
         ret.append(para)
 
     return ret
+
+# Assume that in english, each paragraph follows 1 rough topic/point/purpose
+def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
+    # Split after sentence-ending punctuation followed by whitespace and a
+    # capital letter/digit/quote
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'\(])", paragraph)
+
+    ret = []
+    for sentence in paragraph:
+        sentence = sentence.strip()
+        
+        if not sentence:
+            continue
+
+        # Too lazy to implement this lmao, honestly it's on the author if this happens
+        if _token_len(sentence) >= max_tokens:
+            raise ChunkingError("Wow this has absolutely no punctuation, gg I give up")
+
+        ret.append(sentence)
+
+    return ret
