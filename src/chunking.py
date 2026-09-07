@@ -1,7 +1,8 @@
 from llama_cpp import Llama
 from io import StringIO
 import sys
-import urllib
+
+import urllib.request
 import re
 
 class ChunkingError(RuntimeError):
@@ -22,8 +23,8 @@ def _token_len(text: str) -> int:
     else:
         return token_count(text)
 
-url = "http://127.0.0.1:8080/models"
-def _get_context_window_size(url):
+model_url = "http://127.0.0.1:8081/models"
+def _get_context_window_size(url: str = model_url):
     response = urllib.request.urlopen(url)
     json_output = response.read().decode('utf-8')  # Convert bytes to string
     n_ctx_s = re.search(r'"n_ctx"[^,]*', json_output)
@@ -57,7 +58,7 @@ def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
     sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'\(])", paragraph)
 
     ret = []
-    for sentence in paragraph:
+    for sentence in sentences:
         sentence = sentence.strip()
         
         if not sentence:
@@ -70,3 +71,53 @@ def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
         ret.append(sentence)
 
     return ret
+
+def chunk_text(text: str) -> list[str]:
+    max_tokens = int(_get_context_window_size("http://127.0.0.1:8081/models"))
+
+    if not text or not text.strip():
+        return []
+
+    # Basic max char estimator
+    paragraphs = _split_paragraph_structure(text)
+    chunks: list[str] = []
+    curr_chunk = ""
+
+    if len(paragraphs) != 0:
+        total_tokens = token_count(text)
+        chars_per_token = len(text) / max(total_tokens, 1)
+        max_chars = int(max_tokens * chars_per_token * 0.8)
+        overlap_text_num = int(max(50, 0.1 * max_chars))
+    else:
+        raise ChunkingError("Chunking failed, pagraph chunk is empty")
+
+    # Greedily pack paragraphs for maximum context
+    for paragraph in paragraphs:
+        if not curr_chunk:
+            if len(paragraph) > max_chars:
+                chunks.extend(_split_sentence_or_by_token(paragraph, max_tokens))
+                curr_chunk = ""
+            else:
+                curr_chunk = paragraph
+        elif len(paragraph) + len(curr_chunk) + 1 <= max_chars:
+            curr_chunk += " " + paragraph
+        else:
+            chunks.append(curr_chunk)
+            if len(paragraph) > max_chars:
+                chunks.extend(_split_sentence_or_by_token(paragraph, max_tokens))
+                curr_chunk = ""
+            else:
+                curr_chunk = paragraph
+
+    # Add the last chunk
+    if curr_chunk:
+        chunks.append(curr_chunk)
+
+    # Add overlap since each chunk is individually summarised and then reduced, needing the added context
+    for i in range(1, len(chunks)):
+        prev_chunk = chunks[i - 1]
+        words = prev_chunk.split()
+        overlap = " ".join(words[-overlap_text_num:])
+        chunks[i] = overlap + " " + chunks[i]
+
+    return chunks
