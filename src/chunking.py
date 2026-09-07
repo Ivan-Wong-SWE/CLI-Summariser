@@ -121,3 +121,20 @@ def chunk_text(text: str) -> list[str]:
         chunks[i] = overlap + " " + chunks[i]
 
     return chunks
+
+if __name__ == "__main__":
+    # text = input("What do you want to tokenize today? ")
+    path = input("Path to text file: ").strip()
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    chunks = chunk_text(text)
+    
+    
+    for i, chunk in enumerate(chunks):
+        print(f"Chunk {i+1}: {token_count(chunk)} tokens")
+        print(chunk)
+        print("*" * 75)
+
+    print(f"\nTotal input tokens: {token_count(text)}")
+    print(f"Number of chunks: {len(chunks)}\n")
+    print(f"Len of input {len(text)}")
