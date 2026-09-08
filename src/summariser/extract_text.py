@@ -1,6 +1,6 @@
-import urllib.request
 from pathlib import Path
 from typing import Union
+import urllib.request
 from urllib.parse import urlparse
 from pypdf import PdfReader
 import re
@@ -8,7 +8,7 @@ import re
 class TextExtractError(RuntimeError):
     """Raised when extraction fails."""
 
-def extract_text(source: Union[str, Path]):
+def extract_text(source: str | Path):
     if _is_url:
         return _extract_from_url
 
@@ -17,13 +17,11 @@ def extract_text(source: Union[str, Path]):
     if not source_path.is_file():
         raise TextExtractError(f"Invalid file path: {source_path}")
 
-    if re.search(r'.pdf)$'):
+    if re.search(r'.pdf$', str(source_path)):
         _extract_from_pdf(source_path)
     else:
         _extract_from_text_file(source_path)
     
-
-# Simple function checking if it is a valid url
 def _is_url(source: str) -> bool:
     try: 
         parsed = urlparse(source)
@@ -31,7 +29,6 @@ def _is_url(source: str) -> bool:
     except:
         return False
 
-# Low level, not using requests as to not bloat
 def _extract_from_url(url: str) -> str:
     try:
         text = urllib.request.urlopen(url)
@@ -50,16 +47,15 @@ def _extract_from_pdf(pdf_path: Path) -> str:
         reader = PdfReader(pdf_path)
         text = ""
         for page in reader.pages:
-            text += page.extract_text() + "\n"
+            text += page.extract_text() + "n"
     except Exception as e:
-        raise TextExtractError(f"Error extracting text from {pdf_path}: e") from e
+        raise TextExtractError(f"Error extracting text from {pdf_path}: {e}") from e
 
     if not text and not text.strip():
         raise TextExtractError("No content extracted from pdf")
 
     return text
 
-# Works for .txt, .md, etc
 def _extract_from_text_file(file_path: Path) -> str:
     try:
         text = ""
@@ -67,7 +63,7 @@ def _extract_from_text_file(file_path: Path) -> str:
             for line in file:
                 text += line
     except Exception as e:
-        raise TextExtractError(f"Error extracting text from {file_path}: e") from e
+        raise TextExtractError(f"Error extracting text from {file_path}: {e}") from e
 
     if not text and not text.strip():
         raise TextExtractError("No content extracted from text file")
