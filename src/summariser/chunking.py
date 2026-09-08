@@ -23,7 +23,7 @@ def _token_len(text: str) -> int:
     else:
         return token_count(text)
 
-model_url = "http://127.0.0.1:8081/models"
+model_url = "http://127.0.0.1:8080/models"
 def _get_context_window_size(url: str = model_url):
     response = urllib.request.urlopen(url)
     json_output = response.read().decode('utf-8')  # Convert bytes to string
@@ -73,7 +73,7 @@ def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
     return ret
 
 def chunk_text(text: str) -> list[str]:
-    max_tokens = int(_get_context_window_size("http://127.0.0.1:8081/models"))
+    max_tokens = int(_get_context_window_size("http://127.0.0.1:8080/models"))
 
     if not text or not text.strip():
         return []
