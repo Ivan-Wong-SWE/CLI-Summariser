@@ -16,9 +16,20 @@ dependencies = [
     "pydantic",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "ruff",
+    "black",
+    "mypy",
+    "pytest",
+    "pytest-cov",
+]
+ 
 [project.scripts]
-summary-cli = "src:summariser"
-
+# summariser.cli:main doesn't exist yet — this is forward-looking for when
+# cli.py is written. Console script name matches the `summariser report.pdf` usage.
+summariser = "summariser.cli:main"
+ 
 [tool.setuptools]
 package-dir = {"" = "src"}
-packages = ["pdfsum"]
+packages = ["summariser"]
