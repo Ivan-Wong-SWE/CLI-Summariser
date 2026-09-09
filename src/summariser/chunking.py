@@ -12,7 +12,14 @@ class ChunkingError(RuntimeError):
 old_stderr = sys.stderr
 sys.stderr = StringIO()
 
-llm = Llama(model_path="../llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf", vocab_only=True, verbose=False)
+from pathlib import Path
+
+# Get the absolute path to the model, relative to this file
+module_dir = Path(__file__).parent.parent.parent  # Navigate to project root
+model_path = module_dir / "llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf"
+
+llm = Llama(model_path=str(model_path), vocab_only=True, verbose=False)
+
 token_count = lambda text: len(llm.tokenize(text.encode("utf-8"), add_bos=False))
 # text = input("What do you want to tokenize today?")
 # print(token_count(text))

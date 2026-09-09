@@ -9,7 +9,7 @@ class TextExtractError(RuntimeError):
     """Raised when extraction fails."""
 
 def extract_text(source: str | Path):
-    if _is_url:
+    if _is_url(source):
         return _extract_from_url
 
     source_path = Path(source)
