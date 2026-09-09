@@ -51,6 +51,7 @@ def start_server(
             stderr=subprocess.PIPE,
             text=True,
         )
+        
         return result
     except subprocess.TimeoutExpired as exc:
         raise LlmError(f"llama serve timed out after {timeout}s") from exc
@@ -157,13 +158,13 @@ twice, and do not drop any distinct fact.
 
 UPDATED SUMMARY:"""
 
-def reduce_chunk_summarise(chunk: str, session: Session, chat_url: str = "http://localhost:8080/v1/chat/completions") -> str:
+def reduce_chunk_summarise(previous_summary: str, batch_summaries: str, session: Session, chat_url: str = "http://localhost:8080/v1/chat/completions") -> str:
     response = session.post(
         chat_url,
         json={
             "messages": [
                 {"role": "system", "content": SYSTEM_ROLE_CONTENT_PROMPT},
-                {"role": "user", "content": REDUCE_PROMPT_TEMPLATE.format(chunk=chunk)}
+                {"role": "user", "content": REDUCE_PROMPT_TEMPLATE.format(previous_summary=previous_summary, batch_summaries=batch_summaries)}
             ],
             "temperature": 0.2,
         },
@@ -180,7 +181,7 @@ if __name__ == "__main__":
         # Your program runs while llama serve is in background
         print("Running server rn")
         while True:
-            time.sleep(999999999999)
+            time.sleep(5)
     # Wait for keyboard interrupt
     except KeyboardInterrupt:
         pass
