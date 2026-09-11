@@ -1,35 +1,29 @@
-[build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
-
 [project]
-name = "pdfsum"
+name = "cli-summariser"
 version = "0.1.0"
-description = "A CLI summarizer project"
+description = "Add your description here"
 readme = "README.md"
 authors = [
-    {name = "Ivan W.", email = "iwong662905@gmail.com"},
+    { name = "Ivan", email = "iwong662905@gmail.com" }
 ]
-license = "MIT"
+requires-python = ">=3.12"
 dependencies = [
     "click",
     "pydantic",
+    "pytest>=9.1.1",
+    "requests>=2.34.2",
+    "pypdf>=4.0",
+    "coverage>=7.16.0",
+    "llama-cpp-python>=0.3.35",
 ]
 
-[project.optional-dependencies]
-dev = [
-    "ruff",
-    "black",
-    "mypy",
-    "pytest",
-    "pytest-cov",
-]
- 
 [project.scripts]
-# summariser.cli:main doesn't exist yet — this is forward-looking for when
-# cli.py is written. Console script name matches the `summariser report.pdf` usage.
-summariser = "summariser.cli:main"
- 
-[tool.setuptools]
-package-dir = {"" = "src"}
-packages = ["summariser"]
+cli-summariser = "cli_summariser:main"
+
+[build-system]
+requires = ["uv_build>=0.12.12,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+addopts = "--ignore=llama.cpp"

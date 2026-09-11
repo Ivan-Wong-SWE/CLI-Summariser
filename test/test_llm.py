@@ -29,7 +29,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import runpy
 
-from summariser import llm
+from cli_summariser import llm
 
 LLM_PATH = "src/summariser/llm.py"
 
@@ -48,18 +48,18 @@ class _FakeUrlResponse:
 class TestGetContextWindowSize:
     def test_get_context_window_size_success(self):
         body = b'{"n_ctx": 8192}'
-        with patch("summariser.llm.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
+        with patch("cli_summariser.llm.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
             result = llm._get_context_window_size("http://127.0.0.1:8080/models")
         assert result == "8192"
 
     def test_get_context_window_size_raises_when_n_ctx_missing(self):
         body = b'{"no_such_field": true}'
-        with patch("summariser.llm.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
+        with patch("cli_summariser.llm.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
             with pytest.raises(AttributeError):
                 llm._get_context_window_size("http://127.0.0.1:8080/models")
 
     def test_get_context_window_size_propagates_urlopen_errors(self):
-        with patch("summariser.llm.urllib.request.urlopen", side_effect=OSError("refused")):
+        with patch("cli_summariser.llm.urllib.request.urlopen", side_effect=OSError("refused")):
             with pytest.raises(OSError):
                 llm._get_context_window_size("http://127.0.0.1:8080/models")
 
@@ -71,7 +71,7 @@ class TestGetContextWindowSize:
 class TestStartServer:
     def test_start_server_success_returns_process_and_builds_expected_cmd(self):
         fake_process = MagicMock()
-        with patch("summariser.llm.subprocess.Popen", return_value=fake_process) as mock_popen:
+        with patch("cli_summariser.llm.subprocess.Popen", return_value=fake_process) as mock_popen:
             result = llm.start_server(
                 model_path="model.gguf", port="1234", host="0.0.0.0", temp="0.5"
             )
@@ -100,14 +100,14 @@ class TestStartServer:
         rather than relying on the real test machine's PATH lacking a 'llama'
         binary, since that's an environment-dependent assumption that can
         silently fail on machines where such a binary happens to exist."""
-        with patch("summariser.llm.subprocess.Popen", side_effect=FileNotFoundError("no such file")):
+        with patch("cli_summariser.llm.subprocess.Popen", side_effect=FileNotFoundError("no such file")):
             with pytest.raises(llm.LlmError, match="Failed to execute llama serve"):
                 llm.start_server()
 
 
     def test_start_server_raises_llm_error_on_timeout_expired(self):
         with patch(
-            "summariser.llm.subprocess.Popen",
+            "cli_summariser.llm.subprocess.Popen",
             side_effect=subprocess.TimeoutExpired(cmd=["llama"], timeout=300),
         ):
             with pytest.raises(llm.LlmError, match="timed out"):

@@ -29,9 +29,9 @@ from unittest.mock import patch
 
 import pytest
 
-from summariser import chunking
+from cli_summariser import chunking
 
-CHUNKING_PATH = "src/summariser/chunking.py"
+CHUNKING_PATH = "src/cli_summariser/chunking.py"
 
 class _FakeUrlResponse:
     def __init__(self, body: bytes):
@@ -66,7 +66,7 @@ class TestTokenLen:
 class TestGetContextWindowSize:
     def test_get_context_window_size_success(self):
         body = b'{"n_ctx": 4096, "other_field": 1}'
-        with patch("summariser.chunking.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
+        with patch("cli_summariser.chunking.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
             result = chunking._get_context_window_size("http://127.0.0.1:8080/models")
         assert result == "4096"
 
@@ -74,12 +74,12 @@ class TestGetContextWindowSize:
         """If the JSON has no "n_ctx" key, the first regex search returns
         None, and calling .group() on None raises AttributeError."""
         body = b'{"some_other_key": 1}'
-        with patch("summariser.chunking.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
+        with patch("cli_summariser.chunking.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
             with pytest.raises(AttributeError):
                 chunking._get_context_window_size("http://127.0.0.1:8080/models")
 
     def test_get_context_window_size_propagates_urlopen_errors(self):
-        with patch("summariser.chunking.urllib.request.urlopen", side_effect=OSError("connection refused")):
+        with patch("cli_summariser.chunking.urllib.request.urlopen", side_effect=OSError("connection refused")):
             with pytest.raises(OSError):
                 chunking._get_context_window_size("http://127.0.0.1:8080/models")
 
@@ -142,15 +142,15 @@ class TestSplitSentenceOrByToken:
 
 class TestChunkText:
     def test_chunk_text_returns_empty_list_for_empty_string(self):
-        with patch("summariser.chunking._get_context_window_size", return_value="1000"):
+        with patch("cli_summariser.chunking._get_context_window_size", return_value="1000"):
             assert chunking.chunk_text("") == []
 
     def test_chunk_text_returns_empty_list_for_whitespace_only(self):
-        with patch("summariser.chunking._get_context_window_size", return_value="1000"):
+        with patch("cli_summariser.chunking._get_context_window_size", return_value="1000"):
             assert chunking.chunk_text("   \n\n  ") == []
 
     def test_chunk_text_single_chunk_when_everything_fits(self):
-        with patch("summariser.chunking._get_context_window_size", return_value="1000"):
+        with patch("cli_summariser.chunking._get_context_window_size", return_value="1000"):
             text = "Short para one.\n\nShort para two."
             assert chunking.chunk_text(text) == ["Short para one. Short para two."]
 
@@ -158,7 +158,7 @@ class TestChunkText:
         """A paragraph that's individually too long AND whose 'sentences'
         (there's no punctuation-based split point that keeps them short
         enough) still exceed max_tokens propagates ChunkingError."""
-        with patch("summariser.chunking._get_context_window_size", return_value="5"):
+        with patch("cli_summariser.chunking._get_context_window_size", return_value="5"):
             text = (
                 "Alpha bravo charlie delta echo foxtrot golf.\n\n"
                 "Hotel india juliet kilo lima mike november oscar papa."
@@ -171,8 +171,8 @@ class TestChunkText:
         list for non-empty text should never actually happen given the
         earlier `not text.strip()` guard, but we force it via monkeypatch to
         exercise (and confirm) that defensive code path."""
-        with patch("summariser.chunking._get_context_window_size", return_value="1000"), \
-             patch("summariser.chunking._split_paragraph_structure", return_value=[]):
+        with patch("cli_summariser.chunking._get_context_window_size", return_value="1000"), \
+             patch("cli_summariser.chunking._split_paragraph_structure", return_value=[]):
             with pytest.raises(chunking.ChunkingError, match="pagraph chunk is empty"):
                 chunking.chunk_text("some non-empty text")
 
@@ -180,8 +180,8 @@ class TestChunkText:
         """Exercises: curr_chunk-empty/fits, elif-fits, else/paragraph-too-
         long -> sentence split, and the overlap-prepending loop -- all in one
         deterministic pass using a character-length token_count."""
-        with patch("summariser.chunking._get_context_window_size", return_value="50"), \
-             patch("summariser.chunking.token_count", new=lambda t: len(t)):
+        with patch("cli_summariser.chunking._get_context_window_size", return_value="50"), \
+             patch("cli_summariser.chunking.token_count", new=lambda t: len(t)):
             para_a = "Alpha bravo."
             para_b = "Charlie delta echo."
             s1, s2, s3 = "This is short one.", "This is short two.", "This is short three."
@@ -202,8 +202,8 @@ class TestChunkText:
         """Exercises the "doesn't fit with current chunk, but is small
         enough on its own" branch (append current chunk, start a fresh one,
         no sentence-splitting needed)."""
-        with patch("summariser.chunking._get_context_window_size", return_value="50"), \
-             patch("summariser.chunking.token_count", new=lambda t: len(t)):
+        with patch("cli_summariser.chunking._get_context_window_size", return_value="50"), \
+             patch("cli_summariser.chunking.token_count", new=lambda t: len(t)):
             para_a = "A" * 33 + "."  # 34 chars: fits under max_chars (40) alone
             para_b = "B" * 28 + "."  # 29 chars: fits alone, but not combined with a
             text = "\n\n".join([para_a, para_b])
@@ -215,8 +215,8 @@ class TestChunkText:
     def test_chunk_text_splits_first_oversized_paragraph_with_no_prior_chunk(self):
         """Exercises the curr_chunk-empty + paragraph-too-long branch as the
         very first paragraph processed (no prior chunk to append first)."""
-        with patch("summariser.chunking._get_context_window_size", return_value="50"), \
-             patch("summariser.chunking.token_count", new=lambda t: len(t)):
+        with patch("cli_summariser.chunking._get_context_window_size", return_value="50"), \
+             patch("cli_summariser.chunking.token_count", new=lambda t: len(t)):
             s1, s2 = "Short sentence number one.", "Short sentence number two."
             text = s1 + " " + s2  # one paragraph, > max_chars(40) on its own
 
