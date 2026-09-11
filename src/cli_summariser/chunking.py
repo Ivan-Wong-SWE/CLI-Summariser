@@ -16,7 +16,7 @@ from pathlib import Path
 
 # Get the absolute path to the model, relative to this file
 module_dir = Path(__file__).parent.parent.parent  # Navigate to project root
-model_path = module_dir / "llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf"
+model_path = module_dir / "models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
 
 llm = Llama(model_path=str(model_path), vocab_only=True, verbose=False)
 

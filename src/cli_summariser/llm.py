@@ -25,7 +25,7 @@ def _get_context_window_size(url):
 
 # llama serve -m ../llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf --port 8080 --host 127.0.0.1
 def start_server(
-    model_path: Path = "../llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf",
+    model_path: Path = "../models/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
     port: str = "8080",
     host: str = "127.0.0.1",
     temp: str = "0.2",

@@ -4,5 +4,8 @@ llama.cpp
 *.pdf
 *.txt
 __pycache__
-venv
+.venv/
 .coverage
+models/
+*.egg-info/
+build/
