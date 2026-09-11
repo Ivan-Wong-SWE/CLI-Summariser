@@ -17,7 +17,7 @@ jobs:
         run: pip install uv
       - name: Install dependencies
         run: |
-          python -m uv install --upgrade uv
+          uv pip install --upgrade uv
           uv install -e ".[dev]"
       - name: Lint with ruff
         run: ruff check src tests
