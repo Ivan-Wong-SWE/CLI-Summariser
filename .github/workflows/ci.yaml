@@ -60,7 +60,7 @@ jobs:
           CLI_SUMMARISER_MODEL_PATH: ${{ github.workspace }}/models/stories15M-q4_0.gguf
         run: uv run coverage run -m pytest
       - name: Generate coverage XML
-        run: coverage xml
+        run: uv run coverage xml
       - name: Upload coverage report
         if: ${{ !env.ACT }}
         uses: actions/upload-artifact@v4
