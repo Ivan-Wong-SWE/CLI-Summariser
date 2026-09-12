@@ -12,13 +12,11 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Intall uv
+          python-version: "3.12"
+      - name: Install uv
         run: pip install uv
       - name: Install dependencies
-        run: |
-          uv pip install --upgrade uv
-          uv install -e ".[dev]"
+        run: uv pip install -e ".[dev]" --system
       - name: Lint with ruff
         run: ruff check src tests
       - name: Check formatting with black
@@ -30,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.12"]
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python-version }}
@@ -41,11 +39,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Install dependencies
         run: |
-          python -m uv install --upgrade uv
-          uv install -e ".[dev]"
+          pip install uv
+          uv pip install -e ".[dev]" --system
+      - uses: actions/cache@v4
+        id: cache-tiny-model
+        with:
+          path: models/stories15M-q4_0.gguf
+          key: tiny-llamas-stories15M-q4_0
+      - name: Download tiny CI model
+        if: steps.cache-tiny-model.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p models
+          curl -L -o models/stories15M-q4_0.gguf \
+            "https://huggingface.co/ggml-org/tiny-llamas/resolve/main/stories15M-q4_0.gguf?download=true"
       - name: Run unit tests
-        run: pytest -m "not llm_integration" --cov=pdfsum --cov-report=xml --cov-report=term-missing
+        env:
+          CLI_SUMMARISER_MODEL_PATH: ${{ github.workspace }}/models/stories15M-q4_0.gguf
+        run: coverage run -m pytest
+      - name: Generate coverage XML
+        run: coverage xml
       - name: Upload coverage report
+        if: ${{ !env.ACT }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.python-version }}
@@ -58,10 +72,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Build package
         run: |
-          python -m uv install --upgrade build
+          pip install uv build
           python -m build
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

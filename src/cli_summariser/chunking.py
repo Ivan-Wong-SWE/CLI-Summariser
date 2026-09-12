@@ -1,6 +1,6 @@
-from llama_cpp import Llama
 from io import StringIO
 import sys
+import os
 
 import urllib.request
 import re
@@ -16,19 +16,42 @@ from pathlib import Path
 
 # Get the absolute path to the model, relative to this file
 module_dir = Path(__file__).parent.parent.parent  # Navigate to project root
-model_path = module_dir / "models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+default_model_path = module_dir / "models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+model_path = Path(os.environ.get("CLI_SUMMARISER_MODEL_PATH", default_model_path))
 
-llm = Llama(model_path=str(model_path), vocab_only=True, verbose=False)
+_llm = None  # lazily initialized
 
-token_count = lambda text: len(llm.tokenize(text.encode("utf-8"), add_bos=False))
-# text = input("What do you want to tokenize today?")
-# print(token_count(text))
+def _get_llm():
+    """Load the Llama model on first use, not at import time."""
+    global _llm
+    if _llm is None:
+        from llama_cpp import Llama
+
+        if not model_path.exists():
+            raise ChunkingError(
+                f"Model file not found at {model_path}. "
+                "Set CLI_SUMMARISER_MODEL_PATH to point at a valid .gguf file, "
+                "or download the default model into llama.cpp/models/."
+            )
+
+        # Suppress C++ library output
+        old_stderr = sys.stderr
+        sys.stderr = StringIO()
+        try:
+            _llm = Llama(model_path=str(model_path), vocab_only=True, verbose=False)
+        finally:
+            sys.stderr = old_stderr
+
+    return _llm
+
+
+def token_count(text: str) -> int:
+    return len(_get_llm().tokenize(text.encode("utf-8"), add_bos=False))
 
 def _token_len(text: str) -> int:
     if text is None:
         return 0
-    else:
-        return token_count(text)
+    return token_count(text)
 
 model_url = "http://127.0.0.1:8080/models"
 def _get_context_window_size(url: str = model_url):
