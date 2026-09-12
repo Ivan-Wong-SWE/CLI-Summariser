@@ -1,12 +1,13 @@
-from llama_cpp import Llama
-from io import StringIO
-import sys
-
-import urllib.request
+import os
 import re
+import sys
+import urllib.request
+from io import StringIO
+
 
 class ChunkingError(RuntimeError):
     """Raised when chunking somehow goes horribly wrong"""
+
 
 # Suppress C++ library output
 old_stderr = sys.stderr
@@ -16,36 +17,70 @@ from pathlib import Path
 
 # Get the absolute path to the model, relative to this file
 module_dir = Path(__file__).parent.parent.parent  # Navigate to project root
-model_path = module_dir / "llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf"
+default_model_path = module_dir / "models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+model_path = Path(os.environ.get("CLI_SUMMARISER_MODEL_PATH", default_model_path))
 
-llm = Llama(model_path=str(model_path), vocab_only=True, verbose=False)
+_llm = None  # lazily initialized
 
-token_count = lambda text: len(llm.tokenize(text.encode("utf-8"), add_bos=False))
-# text = input("What do you want to tokenize today?")
-# print(token_count(text))
+
+def _get_llm():
+    """Load the Llama model on first use, not at import time."""
+    global _llm
+    if _llm is None:
+        from llama_cpp import Llama
+
+        if not model_path.exists():
+            raise ChunkingError(
+                f"Model file not found at {model_path}. "
+                "Set CLI_SUMMARISER_MODEL_PATH to point at a valid .gguf file, "
+                "or download the default model into llama.cpp/models/."
+            )
+
+        # Suppress C++ library output
+        old_stderr = sys.stderr
+        sys.stderr = StringIO()
+        try:
+            _llm = Llama(model_path=str(model_path), vocab_only=True, verbose=False)
+        finally:
+            sys.stderr = old_stderr
+
+    return _llm
+
+
+def token_count(text: str) -> int:
+    return len(_get_llm().tokenize(text.encode("utf-8"), add_bos=False))
+
 
 def _token_len(text: str) -> int:
     if text is None:
         return 0
-    else:
-        return token_count(text)
+    return token_count(text)
+
 
 model_url = "http://127.0.0.1:8080/models"
+
+
 def _get_context_window_size(url: str = model_url):
     response = urllib.request.urlopen(url)
-    json_output = response.read().decode('utf-8')  # Convert bytes to string
-    n_ctx_s = re.search(r'"n_ctx"[^,]*', json_output)
-    n_ctx = re.search(r'[0-9]+', n_ctx_s.group())
+    json_output = response.read().decode("utf-8")  # Convert bytes to string
 
+    n_ctx_s = re.search(r'"n_ctx"[^,]*', json_output)
+    if n_ctx_s is None:
+        raise ValueError(f"Could not find 'n_ctx' field in response: {json_output!r}")
+
+    n_ctx = re.search(r"[0-9]+", n_ctx_s.group())
+    if n_ctx is None:
+        raise ValueError(f"Could not parse context size from: {n_ctx_s.group()!r}")
     # Assume each token  = 4 bytes
     # Assume context window is 80% of actual for faster inference (faster response)
     # Use sys.getsizeof() for the size in bytes when chunking
     return n_ctx.group()
 
+
 # Assume that in english, each paragraph follows 1 rough topic/point/purpose
 def _split_paragraph_structure(text: str):
     # Split by double new lines
-    paragraphs = re.split(r'\n\s*\n', text)
+    paragraphs = re.split(r"\n\s*\n", text)
 
     ret = []
     for para in paragraphs:
@@ -58,6 +93,7 @@ def _split_paragraph_structure(text: str):
 
     return ret
 
+
 # Assume that in english, each paragraph follows 1 rough topic/point/purpose
 def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
     # Split after sentence-ending punctuation followed by whitespace and a
@@ -67,7 +103,7 @@ def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
     ret = []
     for sentence in sentences:
         sentence = sentence.strip()
-        
+
         if not sentence:
             continue
 
@@ -78,6 +114,7 @@ def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
         ret.append(sentence)
 
     return ret
+
 
 def chunk_text(text: str) -> list[str]:
     max_tokens = int(_get_context_window_size("http://127.0.0.1:8080/models"))
@@ -129,16 +166,16 @@ def chunk_text(text: str) -> list[str]:
 
     return chunks
 
+
 if __name__ == "__main__":
     # text = input("What do you want to tokenize today? ")
     path = input("Path to text file: ").strip()
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     chunks = chunk_text(text)
-    
-    
+
     for i, chunk in enumerate(chunks):
-        print(f"Chunk {i+1}: {token_count(chunk)} tokens")
+        print(f"Chunk {i + 1}: {token_count(chunk)} tokens")
         print(chunk)
         print("*" * 75)
 

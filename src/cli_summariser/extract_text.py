@@ -1,15 +1,17 @@
-from pathlib import Path
-from typing import Union
-import urllib.request
-from urllib.parse import urlparse
-from pypdf import PdfReader
 import re
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlparse
+
+from pypdf import PdfReader
+
 
 class TextExtractError(RuntimeError):
     """Raised when extraction fails."""
 
+
 def extract_text(source: str | Path):
-    if _is_url(source):
+    if _is_url(str(source)):
         return _extract_from_url
 
     source_path = Path(source)
@@ -17,17 +19,19 @@ def extract_text(source: str | Path):
     if not source_path.is_file():
         raise TextExtractError(f"Invalid file path: {source_path}")
 
-    if re.search(r'.pdf$', str(source_path)):
+    if re.search(r".pdf$", str(source_path)):
         _extract_from_pdf(source_path)
     else:
         _extract_from_text_file(source_path)
-    
+
+
 def _is_url(source: str) -> bool:
-    try: 
+    try:
         parsed = urlparse(source)
-        return parsed.scheme in ('http', 'https')
-    except:
+        return parsed.scheme in ("http", "https")
+    except (ValueError, AttributeError):
         return False
+
 
 def _extract_from_url(url: str) -> str:
     try:
@@ -42,6 +46,7 @@ def _extract_from_url(url: str) -> str:
 
     return text
 
+
 def _extract_from_pdf(pdf_path: Path) -> str:
     try:
         reader = PdfReader(pdf_path)
@@ -55,6 +60,7 @@ def _extract_from_pdf(pdf_path: Path) -> str:
         raise TextExtractError("No content extracted from pdf")
 
     return text
+
 
 def _extract_from_text_file(file_path: Path) -> str:
     try:

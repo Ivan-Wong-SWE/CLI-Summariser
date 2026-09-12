@@ -22,16 +22,16 @@ were fixed -- one test monkeypatches `REDUCE_PROMPT_TEMPLATE` to a template
 that *does* contain `{chunk}`, letting execution reach `session.post` and the
 JSON-parsing logic.
 """
+
 import subprocess
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-import runpy
 
-from summariser import llm
+from cli_summariser import llm
 
 LLM_PATH = "src/summariser/llm.py"
+
 
 class _FakeUrlResponse:
     def __init__(self, body: bytes):
@@ -45,33 +45,50 @@ class _FakeUrlResponse:
 # _get_context_window_size()
 # ---------------------------------------------------------------------------
 
+
 class TestGetContextWindowSize:
     def test_get_context_window_size_success(self):
         body = b'{"n_ctx": 8192}'
-        with patch("summariser.llm.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
+        with patch(
+            "cli_summariser.llm.urllib.request.urlopen",
+            return_value=_FakeUrlResponse(body),
+        ):
             result = llm._get_context_window_size("http://127.0.0.1:8080/models")
         assert result == "8192"
 
     def test_get_context_window_size_raises_when_n_ctx_missing(self):
         body = b'{"no_such_field": true}'
-        with patch("summariser.llm.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
-            with pytest.raises(AttributeError):
-                llm._get_context_window_size("http://127.0.0.1:8080/models")
+        with (
+            patch(
+                "cli_summariser.llm.urllib.request.urlopen",
+                return_value=_FakeUrlResponse(body),
+            ),
+            pytest.raises(AttributeError),
+        ):
+            llm._get_context_window_size("http://127.0.0.1:8080/models")
 
     def test_get_context_window_size_propagates_urlopen_errors(self):
-        with patch("summariser.llm.urllib.request.urlopen", side_effect=OSError("refused")):
-            with pytest.raises(OSError):
-                llm._get_context_window_size("http://127.0.0.1:8080/models")
+        with (
+            patch(
+                "cli_summariser.llm.urllib.request.urlopen",
+                side_effect=OSError("refused"),
+            ),
+            pytest.raises(OSError),
+        ):
+            llm._get_context_window_size("http://127.0.0.1:8080/models")
 
 
 # ---------------------------------------------------------------------------
 # start_server()
 # ---------------------------------------------------------------------------
 
+
 class TestStartServer:
     def test_start_server_success_returns_process_and_builds_expected_cmd(self):
         fake_process = MagicMock()
-        with patch("summariser.llm.subprocess.Popen", return_value=fake_process) as mock_popen:
+        with patch(
+            "cli_summariser.llm.subprocess.Popen", return_value=fake_process
+        ) as mock_popen:
             result = llm.start_server(
                 model_path="model.gguf", port="1234", host="0.0.0.0", temp="0.5"
             )
@@ -79,11 +96,16 @@ class TestStartServer:
         assert result is fake_process
         args, kwargs = mock_popen.call_args
         assert args[0] == [
-            "llama", "serve",
-            "-m", "model.gguf",
-            "--port", "1234",
-            "--host", "0.0.0.0",
-            "--temp", "0.5",
+            "llama",
+            "serve",
+            "-m",
+            "model.gguf",
+            "--port",
+            "1234",
+            "--host",
+            "0.0.0.0",
+            "--temp",
+            "0.5",
         ]
         assert kwargs["text"] is True
 
@@ -100,23 +122,30 @@ class TestStartServer:
         rather than relying on the real test machine's PATH lacking a 'llama'
         binary, since that's an environment-dependent assumption that can
         silently fail on machines where such a binary happens to exist."""
-        with patch("summariser.llm.subprocess.Popen", side_effect=FileNotFoundError("no such file")):
-            with pytest.raises(llm.LlmError, match="Failed to execute llama serve"):
-                llm.start_server()
-
+        with (
+            patch(
+                "cli_summariser.llm.subprocess.Popen",
+                side_effect=FileNotFoundError("no such file"),
+            ),
+            pytest.raises(llm.LlmError, match="Failed to execute llama serve"),
+        ):
+            llm.start_server()
 
     def test_start_server_raises_llm_error_on_timeout_expired(self):
-        with patch(
-            "summariser.llm.subprocess.Popen",
-            side_effect=subprocess.TimeoutExpired(cmd=["llama"], timeout=300),
+        with (
+            patch(
+                "cli_summariser.llm.subprocess.Popen",
+                side_effect=subprocess.TimeoutExpired(cmd=["llama"], timeout=300),
+            ),
+            pytest.raises(llm.LlmError, match="timed out"),
         ):
-            with pytest.raises(llm.LlmError, match="timed out"):
-                llm.start_server()
+            llm.start_server()
 
 
 # ---------------------------------------------------------------------------
 # chunk_summarise()
 # ---------------------------------------------------------------------------
+
 
 class TestChunkSummarise:
     def test_chunk_summarise_success_returns_message_content(self):
@@ -150,8 +179,8 @@ class TestChunkSummarise:
 # reduce_chunk_summarise()
 # ---------------------------------------------------------------------------
 
+
 class TestReduceChunkSummarise:
-    
     def test_success_returns_updated_summary_content(self):
         """success case: a well-formed chat-completion response yields the
         updated running summary, and both the previous summary and the new
@@ -162,11 +191,11 @@ class TestReduceChunkSummarise:
         }
         fake_session = MagicMock()
         fake_session.post.return_value = fake_response
- 
+
         result = llm.reduce_chunk_summarise(
             "Previous summary text.", "New batch summary text.", fake_session
         )
- 
+
         assert result == "Updated running summary."
         fake_session.post.assert_called_once()
         call_args, call_kwargs = fake_session.post.call_args
@@ -183,14 +212,17 @@ class TestReduceChunkSummarise:
         }
         fake_session = MagicMock()
         fake_session.post.return_value = fake_response
- 
+
         llm.reduce_chunk_summarise(
-            "prev", "batch", fake_session, chat_url="http://otherhost:1234/v1/chat/completions"
+            "prev",
+            "batch",
+            fake_session,
+            chat_url="http://otherhost:1234/v1/chat/completions",
         )
- 
+
         call_args, _ = fake_session.post.call_args
         assert call_args[0] == "http://otherhost:1234/v1/chat/completions"
- 
+
     def test_fail_malformed_response_raises_keyerror(self):
         """failure case: response JSON missing the expected 'choices' key
         propagates a KeyError rather than being silently swallowed."""
@@ -198,15 +230,15 @@ class TestReduceChunkSummarise:
         fake_response.json.return_value = {"error": "model not loaded"}
         fake_session = MagicMock()
         fake_session.post.return_value = fake_response
- 
+
         with pytest.raises(KeyError):
             llm.reduce_chunk_summarise("prev", "batch", fake_session)
- 
+
     def test_fail_session_post_error_propagates(self):
         """failure case: an error raised by the HTTP session itself (e.g. a
         connection failure) propagates unmodified."""
         fake_session = MagicMock()
         fake_session.post.side_effect = ConnectionError("could not connect")
- 
+
         with pytest.raises(ConnectionError):
             llm.reduce_chunk_summarise("prev", "batch", fake_session)
