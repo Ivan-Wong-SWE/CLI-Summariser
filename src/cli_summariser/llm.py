@@ -1,46 +1,55 @@
-import urllib.request
-from pathlib import Path
-from typing import List, Optional
 import re
+
 # import sys
 import subprocess
-from requests import Session
 import time
+import urllib.request
+from pathlib import Path
+
+from requests import Session
 
 url = "http://127.0.0.1:8080/models"
+
 
 class LlmError(RuntimeError):
     """Raised when llama-cli is missing, misconfigured, or fails to run."""
 
+
 def _get_context_window_size(url):
     response = urllib.request.urlopen(url)
-    json_output = response.read().decode('utf-8')  # Convert bytes to string
+    json_output = response.read().decode("utf-8")  # Convert bytes to string
     n_ctx_s = re.search(r'"n_ctx"[^,]*', json_output)
-    n_ctx = re.search(r'[0-9]+', n_ctx_s.group())
+    n_ctx = re.search(r"[0-9]+", n_ctx_s.group())
 
     # Assume each token  = 4 bytes
     # Assume context window is 80% of actual for faster inference (faster response)
     # Use sys.getsizeof() for the size in bytes when chunking
     return n_ctx.group()
 
+
 # llama serve -m ../llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf --port 8080 --host 127.0.0.1
 def start_server(
-    model_path: Path = "../models/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+    model_path: Path = Path("../models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"),
     port: str = "8080",
     host: str = "127.0.0.1",
     temp: str = "0.2",
     rea: str = "off",
-    timeout: Optional[float] = 300,
+    timeout: float | None = 300,
 ):
     # if not model_path:
     #     raise LlmError("A --model path is required to run the llama server")
 
-    cmd: List[str] = [
-        "llama", "serve",
-        "-m", str(model_path),
-        "--port", port,
-        "--host", host,
-        "--temp", temp,
+    cmd: list[str] = [
+        "llama",
+        "serve",
+        "-m",
+        str(model_path),
+        "--port",
+        port,
+        "--host",
+        host,
+        "--temp",
+        temp,
         # "--rea", rea,
     ]
 
@@ -51,12 +60,13 @@ def start_server(
             stderr=subprocess.PIPE,
             text=True,
         )
-        
+
         return result
     except subprocess.TimeoutExpired as exc:
         raise LlmError(f"llama serve timed out after {timeout}s") from exc
     except OSError as exc:
         raise LlmError(f"Failed to execute llama serve: {exc}") from exc
+
 
 SYSTEM_ROLE_CONTENT_PROMPT = """You are an expert summarizer. Your job is to distill any text or document 
 you're given into a clear, accurate, and well-organized summary — without 
@@ -127,13 +137,17 @@ TEXT:
 SUMMARY:"""
 
 
-def chunk_summarise(chunk: str, session: Session, chat_url: str = "http://localhost:8080/v1/chat/completions") -> str:
+def chunk_summarise(
+    chunk: str,
+    session: Session,
+    chat_url: str = "http://localhost:8080/v1/chat/completions",
+) -> str:
     response = session.post(
         chat_url,
         json={
             "messages": [
                 {"role": "system", "content": SYSTEM_ROLE_CONTENT_PROMPT},
-                {"role": "user", "content": CHUNK_PROMPT_TEMPLATE.format(chunk=chunk)}
+                {"role": "user", "content": CHUNK_PROMPT_TEMPLATE.format(chunk=chunk)},
             ],
             "temperature": 0.2,
         },
@@ -143,6 +157,7 @@ def chunk_summarise(chunk: str, session: Session, chat_url: str = "http://localh
     summarised_chunk = data["choices"][0]["message"]["content"]
 
     return summarised_chunk
+
 
 REDUCE_PROMPT_TEMPLATE = """You are maintaining a running summary of a document as new partial summaries arrive.
 
@@ -158,13 +173,25 @@ twice, and do not drop any distinct fact.
 
 UPDATED SUMMARY:"""
 
-def reduce_chunk_summarise(previous_summary: str, batch_summaries: str, session: Session, chat_url: str = "http://localhost:8080/v1/chat/completions") -> str:
+
+def reduce_chunk_summarise(
+    previous_summary: str,
+    batch_summaries: str,
+    session: Session,
+    chat_url: str = "http://localhost:8080/v1/chat/completions",
+) -> str:
     response = session.post(
         chat_url,
         json={
             "messages": [
                 {"role": "system", "content": SYSTEM_ROLE_CONTENT_PROMPT},
-                {"role": "user", "content": REDUCE_PROMPT_TEMPLATE.format(previous_summary=previous_summary, batch_summaries=batch_summaries)}
+                {
+                    "role": "user",
+                    "content": REDUCE_PROMPT_TEMPLATE.format(
+                        previous_summary=previous_summary,
+                        batch_summaries=batch_summaries,
+                    ),
+                },
             ],
             "temperature": 0.2,
         },
@@ -174,6 +201,7 @@ def reduce_chunk_summarise(previous_summary: str, batch_summaries: str, session:
     summarised_chunk = data["choices"][0]["message"]["content"]
 
     return summarised_chunk
+
 
 if __name__ == "__main__":
     process = start_server()

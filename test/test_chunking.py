@@ -22,9 +22,9 @@ module's `sys.stderr = StringIO()` line too, so that test carefully saves
 and restores the real `sys.stderr` itself (independent of conftest.py's
 one-time fix-up, which only covers the original import).
 """
+
 import runpy
 import sys
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -32,6 +32,7 @@ import pytest
 from cli_summariser import chunking
 
 CHUNKING_PATH = "src/cli_summariser/chunking.py"
+
 
 class _FakeUrlResponse:
     def __init__(self, body: bytes):
@@ -44,6 +45,7 @@ class _FakeUrlResponse:
 # ---------------------------------------------------------------------------
 # _token_len()
 # ---------------------------------------------------------------------------
+
 
 class TestTokenLen:
     def test_token_len_success_counts_tokens(self):
@@ -63,10 +65,14 @@ class TestTokenLen:
 # _get_context_window_size()
 # ---------------------------------------------------------------------------
 
+
 class TestGetContextWindowSize:
     def test_get_context_window_size_success(self):
         body = b'{"n_ctx": 4096, "other_field": 1}'
-        with patch("cli_summariser.chunking.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
+        with patch(
+            "cli_summariser.chunking.urllib.request.urlopen",
+            return_value=_FakeUrlResponse(body),
+        ):
             result = chunking._get_context_window_size("http://127.0.0.1:8080/models")
         assert result == "4096"
 
@@ -74,19 +80,30 @@ class TestGetContextWindowSize:
         """If the JSON has no "n_ctx" key, the first regex search returns
         None, and calling .group() on None raises AttributeError."""
         body = b'{"some_other_key": 1}'
-        with patch("cli_summariser.chunking.urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
-            with pytest.raises(AttributeError):
-                chunking._get_context_window_size("http://127.0.0.1:8080/models")
+        with (
+            patch(
+                "cli_summariser.chunking.urllib.request.urlopen",
+                return_value=_FakeUrlResponse(body),
+            ),
+            pytest.raises(ValueError, match="Could not find 'n_ctx' field"),
+        ):
+            chunking._get_context_window_size("http://127.0.0.1:8080/models")
 
     def test_get_context_window_size_propagates_urlopen_errors(self):
-        with patch("cli_summariser.chunking.urllib.request.urlopen", side_effect=OSError("connection refused")):
-            with pytest.raises(OSError):
-                chunking._get_context_window_size("http://127.0.0.1:8080/models")
+        with (
+            patch(
+                "cli_summariser.chunking.urllib.request.urlopen",
+                side_effect=OSError("connection refused"),
+            ),
+            pytest.raises(OSError),
+        ):
+            chunking._get_context_window_size("http://127.0.0.1:8080/models")
 
 
 # ---------------------------------------------------------------------------
 # _split_paragraph_structure()
 # ---------------------------------------------------------------------------
+
 
 class TestSplitParagraphStructure:
     def test_split_paragraph_structure_success_splits_on_blank_lines(self):
@@ -109,9 +126,12 @@ class TestSplitParagraphStructure:
 # _split_sentence_or_by_token()
 # ---------------------------------------------------------------------------
 
+
 class TestSplitSentenceOrByToken:
     def test_split_sentence_success(self):
-        paragraph = "This is sentence one. This is sentence two. This is sentence three."
+        paragraph = (
+            "This is sentence one. This is sentence two. This is sentence three."
+        )
         result = chunking._split_sentence_or_by_token(paragraph, max_tokens=100)
         assert result == [
             "This is sentence one.",
@@ -140,25 +160,36 @@ class TestSplitSentenceOrByToken:
 # of which branch it's targeting.
 # ---------------------------------------------------------------------------
 
+
 class TestChunkText:
     def test_chunk_text_returns_empty_list_for_empty_string(self):
-        with patch("cli_summariser.chunking._get_context_window_size", return_value="1000"):
+        with patch(
+            "cli_summariser.chunking._get_context_window_size", return_value="1000"
+        ):
             assert chunking.chunk_text("") == []
 
     def test_chunk_text_returns_empty_list_for_whitespace_only(self):
-        with patch("cli_summariser.chunking._get_context_window_size", return_value="1000"):
+        with patch(
+            "cli_summariser.chunking._get_context_window_size", return_value="1000"
+        ):
             assert chunking.chunk_text("   \n\n  ") == []
 
     def test_chunk_text_single_chunk_when_everything_fits(self):
-        with patch("cli_summariser.chunking._get_context_window_size", return_value="1000"):
+        with patch(
+            "cli_summariser.chunking._get_context_window_size", return_value="1000"
+        ):
             text = "Short para one.\n\nShort para two."
             assert chunking.chunk_text(text) == ["Short para one. Short para two."]
 
-    def test_chunk_text_raises_chunking_error_when_paragraph_and_sentences_too_long(self):
+    def test_chunk_text_raises_chunking_error_when_paragraph_and_sentences_too_long(
+        self,
+    ):
         """A paragraph that's individually too long AND whose 'sentences'
         (there's no punctuation-based split point that keeps them short
         enough) still exceed max_tokens propagates ChunkingError."""
-        with patch("cli_summariser.chunking._get_context_window_size", return_value="5"):
+        with patch(
+            "cli_summariser.chunking._get_context_window_size", return_value="5"
+        ):
             text = (
                 "Alpha bravo charlie delta echo foxtrot golf.\n\n"
                 "Hotel india juliet kilo lima mike november oscar papa."
@@ -171,22 +202,38 @@ class TestChunkText:
         list for non-empty text should never actually happen given the
         earlier `not text.strip()` guard, but we force it via monkeypatch to
         exercise (and confirm) that defensive code path."""
-        with patch("cli_summariser.chunking._get_context_window_size", return_value="1000"), \
-             patch("cli_summariser.chunking._split_paragraph_structure", return_value=[]):
-            with pytest.raises(chunking.ChunkingError, match="pagraph chunk is empty"):
-                chunking.chunk_text("some non-empty text")
+        with (
+            patch(
+                "cli_summariser.chunking._get_context_window_size", return_value="1000"
+            ),
+            patch(
+                "cli_summariser.chunking._split_paragraph_structure", return_value=[]
+            ),
+            pytest.raises(chunking.ChunkingError, match="pagraph chunk is empty"),
+        ):
+            chunking.chunk_text("some non-empty text")
 
-    def test_chunk_text_splits_oversized_paragraph_into_sentence_chunks_with_overlap(self):
+    def test_chunk_text_splits_oversized_paragraph_into_sentence_chunks_with_overlap(
+        self,
+    ):
         """Exercises: curr_chunk-empty/fits, elif-fits, else/paragraph-too-
         long -> sentence split, and the overlap-prepending loop -- all in one
         deterministic pass using a character-length token_count."""
-        with patch("cli_summariser.chunking._get_context_window_size", return_value="50"), \
-             patch("cli_summariser.chunking.token_count", new=lambda t: len(t)):
+        with (
+            patch(
+                "cli_summariser.chunking._get_context_window_size", return_value="50"
+            ),
+            patch("cli_summariser.chunking.token_count", new=lambda t: len(t)),
+        ):
             para_a = "Alpha bravo."
             para_b = "Charlie delta echo."
-            s1, s2, s3 = "This is short one.", "This is short two.", "This is short three."
-            para_c = " ".join([s1, s2, s3])
-            text = "\n\n".join([para_a, para_b, para_c])
+            s1, s2, s3 = (
+                "This is short one.",
+                "This is short two.",
+                "This is short three.",
+            )
+            para_c = f"{s1} {s2} {s3}"
+            text = f"{para_a}\n\n{para_b}\n\n{para_c}"
 
             result = chunking.chunk_text(text)
 
@@ -194,19 +241,25 @@ class TestChunkText:
             "Alpha bravo. Charlie delta echo.",
             "Alpha bravo. Charlie delta echo. This is short one.",
             "Alpha bravo. Charlie delta echo. This is short one. This is short two.",
-            "Alpha bravo. Charlie delta echo. This is short one. "
-            "This is short two. This is short three.",
+            (
+                "Alpha bravo. Charlie delta echo. This is short one. "
+                "This is short two. This is short three."
+            ),
         ]
 
     def test_chunk_text_starts_new_chunk_without_split_when_paragraph_fits_alone(self):
         """Exercises the "doesn't fit with current chunk, but is small
         enough on its own" branch (append current chunk, start a fresh one,
         no sentence-splitting needed)."""
-        with patch("cli_summariser.chunking._get_context_window_size", return_value="50"), \
-             patch("cli_summariser.chunking.token_count", new=lambda t: len(t)):
+        with (
+            patch(
+                "cli_summariser.chunking._get_context_window_size", return_value="50"
+            ),
+            patch("cli_summariser.chunking.token_count", new=lambda t: len(t)),
+        ):
             para_a = "A" * 33 + "."  # 34 chars: fits under max_chars (40) alone
             para_b = "B" * 28 + "."  # 29 chars: fits alone, but not combined with a
-            text = "\n\n".join([para_a, para_b])
+            text = f"{para_a}\n\n{para_b}"
 
             result = chunking.chunk_text(text)
 
@@ -215,8 +268,12 @@ class TestChunkText:
     def test_chunk_text_splits_first_oversized_paragraph_with_no_prior_chunk(self):
         """Exercises the curr_chunk-empty + paragraph-too-long branch as the
         very first paragraph processed (no prior chunk to append first)."""
-        with patch("cli_summariser.chunking._get_context_window_size", return_value="50"), \
-             patch("cli_summariser.chunking.token_count", new=lambda t: len(t)):
+        with (
+            patch(
+                "cli_summariser.chunking._get_context_window_size", return_value="50"
+            ),
+            patch("cli_summariser.chunking.token_count", new=lambda t: len(t)),
+        ):
             s1, s2 = "Short sentence number one.", "Short sentence number two."
             text = s1 + " " + s2  # one paragraph, > max_chars(40) on its own
 
@@ -229,16 +286,21 @@ class TestChunkText:
 # `if __name__ == "__main__":` script entry point
 # ---------------------------------------------------------------------------
 
+
 class TestMainBlock:
     def test_main_block_success_reads_file_and_prints_chunks(self, tmp_path, capsys):
         text_file = tmp_path / "input.txt"
-        text_file.write_text("Hello world. This is a simple test paragraph for the CLI.")
+        text_file.write_text(
+            "Hello world. This is a simple test paragraph for the CLI."
+        )
         body = b'{"n_ctx": 4096}'
 
         original_stderr = sys.stderr
         try:
-            with patch("builtins.input", return_value=str(text_file)), \
-                 patch("urllib.request.urlopen", return_value=_FakeUrlResponse(body)):
+            with (
+                patch("builtins.input", return_value=str(text_file)),
+                patch("urllib.request.urlopen", return_value=_FakeUrlResponse(body)),
+            ):
                 runpy.run_path(CHUNKING_PATH, run_name="__main__")
         finally:
             sys.stderr = original_stderr
@@ -252,8 +314,10 @@ class TestMainBlock:
 
         original_stderr = sys.stderr
         try:
-            with patch("builtins.input", return_value=missing_path):
-                with pytest.raises(FileNotFoundError):
-                    runpy.run_path(CHUNKING_PATH, run_name="__main__")
+            with (
+                patch("builtins.input", return_value=missing_path),
+                pytest.raises(FileNotFoundError),
+            ):
+                runpy.run_path(CHUNKING_PATH, run_name="__main__")
         finally:
             sys.stderr = original_stderr

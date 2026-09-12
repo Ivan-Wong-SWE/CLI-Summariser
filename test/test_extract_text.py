@@ -33,15 +33,18 @@ behavior; the meaningful success/fail coverage of the underlying logic is
 done via direct tests of `_is_url`, `_extract_from_url`, `_extract_from_pdf`,
 and `_extract_from_text_file`.
 """
+
 import urllib.error
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
+
 from cli_summariser import extract_text as et
 
 # ---------------------------------------------------------------------------
 # extract_text()
 # ---------------------------------------------------------------------------
+
 
 class TestExtractText:
     # def test_extract_text_returns_extract_from_url_for_text_path(self):
@@ -58,25 +61,33 @@ class TestExtractText:
     #     assert result is et._extract_from_url
 
     def test_extract_text_reaches_invalid_path_branch_when_is_url_forced_falsy(self):
-        """With `_is_url` monkeypatched falsy, the real validation logic
-        underneath becomes reachable: a nonexistent path raises."""
-        with patch.object(et, "_is_url", return_value=False):
-            with pytest.raises(et.TextExtractError, match="Invalid file path"):
-                et.extract_text("/definitely/does/not/exist.txt")
+        with (
+            patch.object(et, "_is_url", return_value=False),
+            pytest.raises(et.TextExtractError, match="Invalid file path"),
+        ):
+            et.extract_text("/definitely/does/not/exist.txt")
 
-    def test_extract_text_dispatches_to_pdf_branch_when_is_url_forced_falsy(self, tmp_path):
+    def test_extract_text_dispatches_to_pdf_branch_when_is_url_forced_falsy(
+        self, tmp_path
+    ):
         pdf_file = tmp_path / "doc.pdf"
         pdf_file.write_text("dummy")
-        with patch.object(et, "_is_url", return_value=False), \
-             patch.object(et, "_extract_from_pdf") as mock_pdf:
+        with (
+            patch.object(et, "_is_url", return_value=False),
+            patch.object(et, "_extract_from_pdf") as mock_pdf,
+        ):
             et.extract_text(str(pdf_file))
             mock_pdf.assert_called_once()
 
-    def test_extract_text_dispatches_to_text_branch_when_is_url_forced_falsy(self, tmp_path):
+    def test_extract_text_dispatches_to_text_branch_when_is_url_forced_falsy(
+        self, tmp_path
+    ):
         txt_file = tmp_path / "doc.txt"
         txt_file.write_text("dummy")
-        with patch.object(et, "_is_url", return_value=False), \
-             patch.object(et, "_extract_from_text_file") as mock_txt:
+        with (
+            patch.object(et, "_is_url", return_value=False),
+            patch.object(et, "_extract_from_text_file") as mock_txt,
+        ):
             et.extract_text(str(txt_file))
             mock_txt.assert_called_once()
 
@@ -84,6 +95,7 @@ class TestExtractText:
 # ---------------------------------------------------------------------------
 # _is_url()
 # ---------------------------------------------------------------------------
+
 
 class TestIsUrl:
     def test_is_url_true_for_https(self):
@@ -109,6 +121,7 @@ class TestIsUrl:
 # _extract_from_url()
 # ---------------------------------------------------------------------------
 
+
 class TestExtractFromUrl:
     def test_extract_from_url_success_returns_raw_response_object(self):
         """Note: because of `if not text and not text.strip()` short-
@@ -116,34 +129,52 @@ class TestExtractFromUrl:
         and `.strip()` is never called), the function returns the raw
         urlopen() response object as-is -- it does not decode/extract text."""
         fake_response = MagicMock()
-        with patch("cli_summariser.extract_text.urllib.request.urlopen", return_value=fake_response):
+        with patch(
+            "cli_summariser.extract_text.urllib.request.urlopen",
+            return_value=fake_response,
+        ):
             result = et._extract_from_url("http://example.com")
         assert result is fake_response
 
     def test_extract_from_url_raises_on_empty_string_response(self):
         """If urlopen() ever returns something falsy but string-like (''),
         the not-text-and-not-strip check does trigger, raising."""
-        with patch("cli_summariser.extract_text.urllib.request.urlopen", return_value=""):
-            with pytest.raises(et.TextExtractError, match="No content extracted from url"):
-                et._extract_from_url("http://example.com")
+        with (
+            patch(
+                "cli_summariser.extract_text.urllib.request.urlopen", return_value=""
+            ),
+            pytest.raises(et.TextExtractError, match="No content extracted from url"),
+        ):
+            et._extract_from_url("http://example.com")
 
     def test_extract_from_url_raises_text_extract_error_on_http_error(self):
         http_err = urllib.error.HTTPError(
             "http://example.com", 404, "Not Found", hdrs=None, fp=None
         )
-        with patch("cli_summariser.extract_text.urllib.request.urlopen", side_effect=http_err):
-            with pytest.raises(et.TextExtractError, match="Failed to fetch"):
-                et._extract_from_url("http://example.com")
+        with (
+            patch(
+                "cli_summariser.extract_text.urllib.request.urlopen",
+                side_effect=http_err,
+            ),
+            pytest.raises(et.TextExtractError, match="Failed to fetch"),
+        ):
+            et._extract_from_url("http://example.com")
 
     def test_extract_from_url_raises_text_extract_error_on_generic_exception(self):
-        with patch("cli_summariser.extract_text.urllib.request.urlopen", side_effect=ValueError("boom")):
-            with pytest.raises(et.TextExtractError, match="Error retrieving"):
-                et._extract_from_url("http://example.com")
+        with (
+            patch(
+                "cli_summariser.extract_text.urllib.request.urlopen",
+                side_effect=ValueError("boom"),
+            ),
+            pytest.raises(et.TextExtractError, match="Error retrieving"),
+        ):
+            et._extract_from_url("http://example.com")
 
 
 # ---------------------------------------------------------------------------
 # _extract_from_pdf()
 # ---------------------------------------------------------------------------
+
 
 class _FakePage:
     def __init__(self, text):
@@ -164,31 +195,48 @@ class TestExtractFromPdf:
         pages -- `page.extract_text() + "n"` -- so we assert that exact,
         buggy-but-real output."""
         pages = [_FakePage("Hello world"), _FakePage("Second page")]
-        with patch("cli_summariser.extract_text.PdfReader", return_value=_FakeReader(pages)):
+        with patch(
+            "cli_summariser.extract_text.PdfReader", return_value=_FakeReader(pages)
+        ):
             result = et._extract_from_pdf("fake.pdf")
         assert result == "Hello worldnSecond pagen"
 
     def test_extract_from_pdf_raises_when_pdf_has_no_pages(self):
-        with patch("cli_summariser.extract_text.PdfReader", return_value=_FakeReader([])):
-            with pytest.raises(et.TextExtractError, match="No content extracted from pdf"):
-                et._extract_from_pdf("empty.pdf")
+        with (
+            patch(
+                "cli_summariser.extract_text.PdfReader", return_value=_FakeReader([])
+            ),
+            pytest.raises(et.TextExtractError, match="No content extracted from pdf"),
+        ):
+            et._extract_from_pdf("empty.pdf")
 
     def test_extract_from_pdf_raises_when_reader_construction_fails(self):
-        with patch("cli_summariser.extract_text.PdfReader", side_effect=Exception("corrupt file")):
-            with pytest.raises(et.TextExtractError, match="Error extracting text from"):
-                et._extract_from_pdf("corrupt.pdf")
+        with (
+            patch(
+                "cli_summariser.extract_text.PdfReader",
+                side_effect=Exception("corrupt file"),
+            ),
+            pytest.raises(et.TextExtractError, match="Error extracting text from"),
+        ):
+            et._extract_from_pdf("corrupt.pdf")
 
     def test_extract_from_pdf_raises_when_page_text_is_none(self):
         """A page returning None from extract_text() causes `text += None`
         to raise a TypeError inside the try block, which gets wrapped."""
-        with patch("cli_summariser.extract_text.PdfReader", return_value=_FakeReader([_FakePage(None)])):
-            with pytest.raises(et.TextExtractError, match="Error extracting text from"):
-                et._extract_from_pdf("nonetext.pdf")
+        with (
+            patch(
+                "cli_summariser.extract_text.PdfReader",
+                return_value=_FakeReader([_FakePage(None)]),
+            ),
+            pytest.raises(et.TextExtractError, match="Error extracting text from"),
+        ):
+            et._extract_from_pdf("nonetext.pdf")
 
 
 # ---------------------------------------------------------------------------
 # _extract_from_text_file()
 # ---------------------------------------------------------------------------
+
 
 class TestExtractFromTextFile:
     def test_extract_from_text_file_success_reads_full_content(self, tmp_path):
@@ -205,5 +253,7 @@ class TestExtractFromTextFile:
     def test_extract_from_text_file_raises_when_file_is_empty(self, tmp_path):
         empty_file = tmp_path / "empty.txt"
         empty_file.write_text("")
-        with pytest.raises(et.TextExtractError, match="No content extracted from text file"):
+        with pytest.raises(
+            et.TextExtractError, match="No content extracted from text file"
+        ):
             et._extract_from_text_file(str(empty_file))
