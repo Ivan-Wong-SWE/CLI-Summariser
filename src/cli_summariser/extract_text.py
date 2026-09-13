@@ -1,4 +1,3 @@
-import re
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
@@ -12,17 +11,17 @@ class TextExtractError(RuntimeError):
 
 def extract_text(source: str | Path):
     if _is_url(str(source)):
-        return _extract_from_url
+        return _extract_from_url(str(source))
 
     source_path = Path(source)
 
     if not source_path.is_file():
         raise TextExtractError(f"Invalid file path: {source_path}")
 
-    if re.search(r".pdf$", str(source_path)):
-        _extract_from_pdf(source_path)
+    if source_path.suffix.lower() == ".pdf":
+        return _extract_from_pdf(source_path)
     else:
-        _extract_from_text_file(source_path)
+        return _extract_from_text_file(source_path)
 
 
 def _is_url(source: str) -> bool:
