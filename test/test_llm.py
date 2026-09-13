@@ -24,6 +24,7 @@ JSON-parsing logic.
 """
 
 import subprocess
+from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -242,3 +243,40 @@ class TestReduceChunkSummarise:
 
         with pytest.raises(ConnectionError):
             llm.reduce_chunk_summarise("prev", "batch", fake_session)
+
+    def test_main_starts_server_and_shuts_down_on_keyboard_interrupt(self, monkeypatch):
+        fake_process = mock.MagicMock()
+        monkeypatch.setattr(llm, "start_server", lambda: fake_process)
+
+        # Simulate Ctrl+C firing while we're "idling" in the wait loop, without
+        # actually sleeping or needing a real interrupt.
+        def fake_sleep(seconds):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(llm.time, "sleep", fake_sleep)
+
+        llm.main()  # should not raise
+
+        fake_process.terminate.assert_called_once()
+        fake_process.wait.assert_called_once_with(timeout=5)
+
+    def test_main_cleans_up_even_if_loop_raises_other_than_keyboard_interrupt(
+        self,
+        monkeypatch,
+    ):
+        fake_process = mock.MagicMock()
+        monkeypatch.setattr(llm, "start_server", lambda: fake_process)
+
+        def fake_sleep(seconds):
+            raise RuntimeError("something else went wrong")
+
+        monkeypatch.setattr(llm.time, "sleep", fake_sleep)
+
+        try:
+            llm.main()
+        except RuntimeError:
+            pass
+
+        # finally: block must still run regardless of exception type
+        fake_process.terminate.assert_called_once()
+        fake_process.wait.assert_called_once_with(timeout=5)

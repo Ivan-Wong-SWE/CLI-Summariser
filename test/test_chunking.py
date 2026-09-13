@@ -25,6 +25,9 @@ one-time fix-up, which only covers the original import).
 
 import runpy
 import sys
+import types
+from io import BytesIO
+from unittest import mock
 from unittest.mock import patch
 
 import pytest
@@ -98,6 +101,40 @@ class TestGetContextWindowSize:
             pytest.raises(OSError),
         ):
             chunking._get_context_window_size("http://127.0.0.1:8080/models")
+
+    def test_get_llm_raises_when_model_file_missing(self, monkeypatch):
+        """Covers chunking.py line 33."""
+        # Reset the module-level singleton so _get_llm() actually runs its body
+        monkeypatch.setattr(chunking, "_llm", None)
+
+        # Point at a path that we guarantee does not exist
+        monkeypatch.setattr(
+            chunking, "model_path", chunking.Path("/definitely/not/a/real/model.gguf")
+        )
+
+        # llama_cpp is imported *inside* the function before the existence check,
+        # so we stub it out rather than requiring the real (heavy) dependency.
+        fake_llama_cpp = types.ModuleType("llama_cpp")
+        fake_llama_cpp.Llama = mock.MagicMock()
+        monkeypatch.setitem(sys.modules, "llama_cpp", fake_llama_cpp)
+
+        with pytest.raises(chunking.ChunkingError, match="Model file not found"):
+            chunking._get_llm()
+
+    def test_get_context_window_size_raises_when_no_digits_in_n_ctx(monkeypatch):
+        """Covers chunking.py line 73."""
+        # 'n_ctx' field is present (so the first ValueError is skipped) but its
+        # value contains no digits, so re.search(r"[0-9]+", ...) returns None.
+        fake_body = b'{"n_ctx":"none","other":1}'
+
+        fake_response = BytesIO(fake_body)
+        fake_response.getcode = lambda: 200
+
+        with (
+            mock.patch("urllib.request.urlopen", return_value=fake_response),
+            pytest.raises(ValueError, match="Could not parse context size"),
+        ):
+            chunking._get_context_window_size("http://fake-url/models")
 
 
 # ---------------------------------------------------------------------------

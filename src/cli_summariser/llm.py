@@ -203,7 +203,7 @@ def reduce_chunk_summarise(
     return summarised_chunk
 
 
-if __name__ == "__main__":
+def main() -> None:
     process = start_server()
     try:
         # Your program runs while llama serve is in background
@@ -217,3 +217,7 @@ if __name__ == "__main__":
         # Clean up when exiting
         process.terminate()  # Graceful shutdown
         process.wait(timeout=5)  # Wait up to 5 seconds
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

@@ -91,6 +91,17 @@ class TestExtractText:
             et.extract_text(str(txt_file))
             mock_txt.assert_called_once()
 
+    def test_extract_text_uses_url_extraction_for_url_source(self, monkeypatch):
+        """Covers extract_text.py's URL branch (the missing coverage line)."""
+        monkeypatch.setattr(et, "_is_url", lambda s: True)
+        monkeypatch.setattr(
+            et, "_extract_from_url", lambda s: "text pulled from the page"
+        )
+
+        result = et.extract_text("https://example.com/article")
+
+        assert result == "text pulled from the page"
+
 
 # ---------------------------------------------------------------------------
 # _is_url()
