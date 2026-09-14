@@ -9,6 +9,8 @@ if [ ! -d "llama.cpp" ]; then
 fi
 git -C llama.cpp fetch origin "$LLAMA_CPP_COMMIT"
 git -C llama.cpp checkout "$LLAMA_CPP_COMMIT"
+# Clean any potentially broken build folder (e.g. interrupted setup script)
+rm -rf llama.cpp/build
 
 # --- 2. Download model(s) ---
 mkdir -p models
@@ -21,5 +23,19 @@ if [ ! -f "$MODEL_FILE" ]; then
 else
     echo "Model already present at $MODEL_FILE, skipping download."
 fi
+
+# --- 4. Install uv and activate venv ---
+pip install uv
+uv venv --clear
+uv pip install -e ".[dev]"
+uv sync
+source venv/Scripts/activate
+
+# --- 5. Install cmake and build llama.cpp ---
+uv tool install cmake
+# Disable test and examples for speed
+uvx cmake -B llama.cpp/build -S llama.cpp -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF# uvx cmake --build llama.cpp/build --config Release
+# Only build the llama-server, quicker build time
+uvx cmake --build llama.cpp/build --target llama-server --config Release
 
 echo "Setup complete."
