@@ -27,21 +27,31 @@ def _get_context_window_size(url):
     return n_ctx.group()
 
 
-# llama serve -m ../llama.cpp/models/gemma-4-E4B-it-Q4_K_M.gguf --port 8080 --host 127.0.0.1
+
+# Anchor all paths to this file's location, not the caller's CWD.
+# llm.py is at: <project_root>/src/cli_summariser/llm.py
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+LLAMA_SERVER_EXE = PROJECT_ROOT / "llama.cpp" / "build" / "bin" / "Release" / "llama-server.exe"
+DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+
+# ./llama.cpp/build/bin/Release/llama-server.exe -m models/Llama-3.2-1B-Instruct-Q4_K_M.gguf --port 8080 --host 127.0.0.1
+# llama serve -m ../llama.cpp/models/gecd ~/Desktop/UNSW\ COMPSCI/CLI-Summarisermma-4-E4B-it-Q4_K_M.gguf --port 8080 --host 127.0.0.1
 def start_server(
-    model_path: Path = Path("../models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"),
+    model_path: Path = DEFAULT_MODEL_PATH,
     port: str = "8080",
     host: str = "127.0.0.1",
     temp: str = "0.2",
     rea: str = "off",
     timeout: float | None = 300,
 ):
-    # if not model_path:
-    #     raise LlmError("A --model path is required to run the llama server")
+    if not LLAMA_SERVER_EXE.exists():
+        raise LlmError(f"llama-server.exe not found at {LLAMA_SERVER_EXE}")
+    
+    if not DEFAULT_MODEL_PATH.exists():
+        raise LlmError("A --model path is required to run the llama server")
 
     cmd: list[str] = [
-        "llama",
-        "serve",
+        str(LLAMA_SERVER_EXE),
         "-m",
         str(model_path),
         "--port",
