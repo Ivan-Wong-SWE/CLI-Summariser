@@ -27,12 +27,14 @@ def _get_context_window_size(url):
     return n_ctx.group()
 
 
-
 # Anchor all paths to this file's location, not the caller's CWD.
 # llm.py is at: <project_root>/src/cli_summariser/llm.py
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-LLAMA_SERVER_EXE = PROJECT_ROOT / "llama.cpp" / "build" / "bin" / "Release" / "llama-server.exe"
+LLAMA_SERVER_EXE = (
+    PROJECT_ROOT / "llama.cpp" / "build" / "bin" / "Release" / "llama-server.exe"
+)
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+
 
 # ./llama.cpp/build/bin/Release/llama-server.exe -m models/Llama-3.2-1B-Instruct-Q4_K_M.gguf --port 8080 --host 127.0.0.1
 # llama serve -m ../llama.cpp/models/gecd ~/Desktop/UNSW\ COMPSCI/CLI-Summarisermma-4-E4B-it-Q4_K_M.gguf --port 8080 --host 127.0.0.1
@@ -46,7 +48,7 @@ def start_server(
 ):
     if not LLAMA_SERVER_EXE.exists():
         raise LlmError(f"llama-server.exe not found at {LLAMA_SERVER_EXE}")
-    
+
     if not DEFAULT_MODEL_PATH.exists():
         raise LlmError("A --model path is required to run the llama server")
 
@@ -213,13 +215,46 @@ def reduce_chunk_summarise(
     return summarised_chunk
 
 
+import json
+
+
+def wait_for_server(
+    url: str = "http://127.0.0.1:8080/health",
+    timeout: float = 30.0,
+    interval: float = 1.0,
+) -> bool:
+    """Polls the llama-server health endpoint until it is ready."""
+    start_time = time.time()
+    while time.time() - start_time < timeout:
+        try:
+            with urllib.request.urlopen(url) as response:
+                if response.status == 200:
+                    data = json.loads(response.read().decode("utf-8"))
+                    if data.get("status") == "ok":
+                        return True
+        except (TimeoutError, urllib.error.URLError):
+            # Server hasn't started up or opened the port yet
+            pass
+        time.sleep(interval)
+    return False
+
+
 def main() -> None:
     process = start_server()
     try:
-        # Your program runs while llama serve is in background
-        print("Running server rn")
+        print("Starting llama-server and waiting for readiness...")
+        if not wait_for_server():
+            raise LlmError("Server failed to become ready within the timeout period.")
+
+        print("Server is up and running!")
         while True:
             time.sleep(5)
+            # Check if subprocess unexpectedly crashed
+            retcode = process.poll()
+            if retcode is not None:
+                print(f"Server process terminated unexpectedly with code {retcode}")
+                break
+
     # Wait for keyboard interrupt
     except KeyboardInterrupt:
         pass
