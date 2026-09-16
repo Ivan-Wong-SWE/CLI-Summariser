@@ -97,8 +97,7 @@ class TestStartServer:
         assert result is fake_process
         args, kwargs = mock_popen.call_args
         assert args[0] == [
-            "llama",
-            "serve",
+            str(llm.LLAMA_SERVER_EXE),
             "-m",
             "model.gguf",
             "--port",
