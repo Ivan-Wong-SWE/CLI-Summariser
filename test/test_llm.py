@@ -42,6 +42,7 @@ class _FakeUrlResponse:
         return self._body
 
 
+
 # ---------------------------------------------------------------------------
 # _get_context_window_size()
 # ---------------------------------------------------------------------------
@@ -85,6 +86,10 @@ class TestGetContextWindowSize:
 
 
 class TestStartServer:
+    @pytest.fixture(autouse=True)
+    def _pretend_binary_exists(self, monkeypatch):
+        monkeypatch.setattr(type(llm.LLAMA_SERVER_EXE), "exists", lambda self: True)
+
     def test_start_server_success_returns_process_and_builds_expected_cmd(self):
         fake_process = MagicMock()
         with patch(
@@ -109,26 +114,9 @@ class TestStartServer:
         ]
         assert kwargs["text"] is True
 
-    # def test_start_server_raises_llm_error_when_binary_missing(self):
-    #     """Real (unmocked) failure: no 'llama' binary exists in the test
-    #     environment, so subprocess.Popen raises FileNotFoundError, a
-    #     subclass of OSError, which start_server wraps into LlmError."""
-    #     with pytest.raises(llm.LlmError, match="Failed to execute llama serve"):
-    #         llm.start_server(model_path="notrealtotallyfake.gguf", port="9999", host="127.0.0.1")
-
-    def test_fail_missing_binary_raises_llm_error(self):
-        """failure case: the 'llama' executable can't be found. We explicitly
-        mock subprocess.Popen to raise FileNotFoundError (a subclass of OSError)
-        rather than relying on the real test machine's PATH lacking a 'llama'
-        binary, since that's an environment-dependent assumption that can
-        silently fail on machines where such a binary happens to exist."""
-        with (
-            patch(
-                "cli_summariser.llm.subprocess.Popen",
-                side_effect=FileNotFoundError("no such file"),
-            ),
-            pytest.raises(llm.LlmError, match="Failed to execute llama serve"),
-        ):
+    def test_fail_binary_missing_raises_llm_error(self, monkeypatch):
+        monkeypatch.setattr(type(llm.LLAMA_SERVER_EXE), "exists", lambda self: False)
+        with pytest.raises(llm.LlmError, match="not found at"):
             llm.start_server()
 
     def test_start_server_raises_llm_error_on_timeout_expired(self):
