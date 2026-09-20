@@ -9,9 +9,9 @@ class SummarizationError(RuntimeError):
     """Raised when summarization fails."""
 
 
-def summarise(text: str, session: Session) -> str:
+def summarise(input: str, session: Session) -> str:
     try:
-        text = extract_text()
+        text = extract_text(source=input)
 
         if not text:
             raise SummarizationError("No text extracted from input")
