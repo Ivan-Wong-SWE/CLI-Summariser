@@ -9,7 +9,7 @@ class SummarizationError(RuntimeError):
     """Raised when summarization fails."""
 
 
-def summarise(input: str, session: Session) -> str:
+def summarise(input: str, session: Session) -> str | None:
     try:
         text = extract_text(source=input)
 
@@ -29,3 +29,5 @@ def summarise(input: str, session: Session) -> str:
         raise SummarizationError(f"LLM error: {e}") from e
     except Exception as e:
         raise SummarizationError(f"Summarization failed: {e}") from e
+
+    return None
