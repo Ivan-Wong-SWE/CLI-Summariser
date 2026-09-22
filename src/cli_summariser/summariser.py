@@ -42,16 +42,14 @@ def summarise(input: str, session: Session) -> str | None:
 
         while len(current_summaries) > 1:
             # Chunk summaries are split into pairs to be reduced
-            # E.g. ['A', 'B', 'C', 'D', 'E'] -> [['A', 'B'], ['C', 'D'], ['E']]
             batches = [
                 current_summaries[i : i + batch_size]
                 for i in range(0, len(current_summaries), batch_size)
             ]
 
             with ThreadPoolExecutor(max_workers=pool._max_workers) as executor:
-                # Map futures to their batch index
                 futures_map = {}
-                next_batch = [None] * len(batches)
+                next_batch: list[str] = [""] * len(batches)
 
                 for batch_idx, batch in enumerate(batches):
                     if len(batch) == 1:
@@ -60,17 +58,14 @@ def summarise(input: str, session: Session) -> str | None:
                         combined = " ".join(batch)
                         future = executor.submit(
                             reduce_chunk_summarise,
-                            # Use global running summary for slightly more context (hybrid approach, not completely heiarchal or parrallel)
                             previous_summary=running_summary,
                             batch_summaries=combined,
                             session=session,
                         )
                         futures_map[future] = batch_idx
 
-                # Collect results in correct positions
-                for future in futures_map.items():
+                for future, batch_idx in futures_map.items():
                     result = future.result()
-                    batch_idx = futures_map[future]
                     next_batch[batch_idx] = result
 
                     # Update accumulated summary
@@ -88,5 +83,3 @@ def summarise(input: str, session: Session) -> str | None:
         raise SummarizationError(f"LLM error: {e}") from e
     except Exception as e:
         raise SummarizationError(f"Summarization failed: {e}") from e
-
-    return None
