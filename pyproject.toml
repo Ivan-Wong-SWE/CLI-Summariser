@@ -18,6 +18,7 @@ dependencies = [
     "ruff>=0.16.7",
     "black>=26.5.1",
     "mypy>=2.3.1",
+    "questionary>=2.1.1",
 ]
 
 [project.scripts]
