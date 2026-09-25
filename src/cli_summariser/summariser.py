@@ -82,4 +82,4 @@ async def summarise(input: str, session: Session) -> str | None:
     except LlmError as e:
         raise SummarisationError(f"LLM error: {e}") from e
     except Exception as e:
-        raise SummarisationError(f"Summarization failed: {e}") from e
+        raise SummarisationError(f"Summarisation failed: {e}") from e
