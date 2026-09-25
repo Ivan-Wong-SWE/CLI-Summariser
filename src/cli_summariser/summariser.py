@@ -7,24 +7,24 @@ from .extract_text import TextExtractError, extract_text
 from .llm import LlmError, chunk_summarise, reduce_chunk_summarise
 
 
-class SummarizationError(RuntimeError):
+class SummarisationError(RuntimeError):
     """Raised when summarization fails."""
 
 
-def summarise(input: str, session: Session) -> str | None:
+async def summarise(input: str, session: Session) -> str | None:
     try:
         text = extract_text(source=input)
 
         if not text:
-            raise SummarizationError("No text extracted from input")
+            raise SummarisationError("No text extracted from input")
 
         chunks = chunk_text(text=text)
 
         if not chunks:
-            raise SummarizationError("No chunks were found")
+            raise SummarisationError("No chunks were found")
 
         pool = ThreadPoolExecutor()
-
+        session = Session()
         # Summarise each chunk
         with ThreadPoolExecutor(max_workers=pool._max_workers) as executor:
             futures = [
@@ -76,10 +76,10 @@ def summarise(input: str, session: Session) -> str | None:
         return current_summaries[0]
 
     except TextExtractError as e:
-        raise SummarizationError(f"Text extraction failed: {e}") from e
+        raise SummarisationError(f"Text extraction failed: {e}") from e
     except ChunkingError as e:
-        raise SummarizationError(f"Chunking failed: {e}") from e
+        raise SummarisationError(f"Chunking failed: {e}") from e
     except LlmError as e:
-        raise SummarizationError(f"LLM error: {e}") from e
+        raise SummarisationError(f"LLM error: {e}") from e
     except Exception as e:
-        raise SummarizationError(f"Summarization failed: {e}") from e
+        raise SummarisationError(f"Summarization failed: {e}") from e

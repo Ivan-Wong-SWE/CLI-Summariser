@@ -1,9 +1,11 @@
-import click
-import questionary
 from pathlib import Path
 
-from .summariser import summarise, SummarizationError
-from .llm import start_server, wait_for_server, LlmError
+import click
+import questionary
+import requests
+
+from .llm import LlmError, start_server, wait_for_server
+from .summariser import SummarisationError, summarise
 
 
 class InteractiveCLI:
@@ -50,25 +52,44 @@ def cli(ctx):
 
 @cli.command()
 def interactive():
+    process = start_server()
     try:
-        while True:
-            menu_choice = InteractiveCLI.menu_choices()
+        if not wait_for_server():
+            raise LlmError("Server failed to become ready within the timeout period.")
 
-            if menu_choice == "Start a new summary":
-                source_choice = InteractiveCLI.prompt_source()
+        print("Server is up and running!")
+        with requests.Session() as session:
+            while True:
+                menu_choice = InteractiveCLI.menu_choices()
 
-                if source_choice == "File":
-                    source = InteractiveCLI.prompt_file_source()
-                elif source_choice == "URL":
-                    source = InteractiveCLI.prompt_auto_url_text_input(source_choice)
+                if menu_choice == "Start a new summary":
+                    source_choice = InteractiveCLI.prompt_source()
 
-                click.echo("Prepare your materials to be summarised!", err=False)
-            else:
-                click.echo("Goodbye!", err=False)
+                    if source_choice == "File":
+                        source = InteractiveCLI.prompt_file_source()
+                    else:
+                        source = InteractiveCLI.prompt_auto_url_text_input(
+                            source_choice
+                        )
 
-                break
+                    summary = summarise(source, session=session)
+
+                    if not summary:
+                        raise SummarisationError("No summary was generated")
+
+                    click.echo(summary, err=False)
+
+                    click.echo("Prepare your materials to be summarised!", err=False)
+                else:
+                    click.echo("Goodbye!", err=False)
+
+                    break
     except KeyboardInterrupt:
         click.echo("Goodbye!", err=False)
+    finally:
+        # Clean up when exiting
+        process.terminate()  # Graceful shutdown
+        process.wait(timeout=5)  # Wait up to 5 seconds
 
 
 if __name__ == "__main__":
