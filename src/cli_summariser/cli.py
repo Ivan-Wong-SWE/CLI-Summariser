@@ -4,6 +4,9 @@ import click
 import questionary
 import requests
 
+from cli_summariser.chunking import ChunkingError
+from cli_summariser.extract_text import TextExtractError
+
 from .llm import LlmError, start_server, wait_for_server
 from .summariser import SummarisationError, summarise
 
@@ -72,7 +75,7 @@ def interactive():
                             source_choice
                         )
 
-                    summary = summarise(source, session=session)
+                    summary = summarise(input=source, session=session)
 
                     if not summary:
                         raise SummarisationError("No summary was generated")
@@ -84,6 +87,8 @@ def interactive():
                     click.echo("Goodbye!", err=False)
 
                     break
+    except (SummarisationError, LlmError, TextExtractError, ChunkingError) as e:
+        click.echo(f"Error: {e}", err=True)
     except KeyboardInterrupt:
         click.echo("Goodbye!", err=False)
     finally:
