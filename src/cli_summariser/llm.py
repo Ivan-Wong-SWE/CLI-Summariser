@@ -1,6 +1,7 @@
+import os
+import platform
 import re
-
-# import sys
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -9,6 +10,8 @@ from pathlib import Path
 from requests import Session
 
 url = "http://127.0.0.1:8080/models"
+
+MAX_PARALLEL_REQUESTS = 4
 
 
 class LlmError(RuntimeError):
@@ -27,8 +30,23 @@ def _get_context_window_size(url):
     return n_ctx.group()
 
 
-# Anchor all paths to this file's location, not the caller's CWD.
-# llm.py is at: <project_root>/src/cli_summariser/llm.py
+def has_compatible_gpu() -> bool:
+    """Detects if an NVIDIA GPU or Apple Silicon Mac is available."""
+    if platform.system() == "Darwin":
+        return True
+
+    if shutil.which("nvidia-smi"):
+        try:
+            result = subprocess.run(
+                ["nvidia-smi"], capture_output=False, text=False, timeout=2, check=False
+            )
+            return result.returncode == 0
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+    return False
+
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LLAMA_SERVER_EXE = (
     PROJECT_ROOT / "llama.cpp" / "build" / "bin" / "Release" / "llama-server.exe"
@@ -36,8 +54,6 @@ LLAMA_SERVER_EXE = (
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "Llama-3.2-1B-Instruct-Q4_K_M.gguf"
 
 
-# ./llama.cpp/build/bin/Release/llama-server.exe -m models/Llama-3.2-1B-Instruct-Q4_K_M.gguf --port 8080 --host 127.0.0.1
-# llama serve -m ../llama.cpp/models/gecd ~/Desktop/UNSW\ COMPSCI/CLI-Summarisermma-4-E4B-it-Q4_K_M.gguf --port 8080 --host 127.0.0.1
 def start_server(
     model_path: Path = DEFAULT_MODEL_PATH,
     port: str = "8080",
@@ -52,6 +68,8 @@ def start_server(
     if not DEFAULT_MODEL_PATH.exists():
         raise LlmError("A --model path is required to run the llama server")
 
+    use_gpu = has_compatible_gpu()
+
     cmd: list[str] = [
         str(LLAMA_SERVER_EXE),
         "-m",
@@ -62,8 +80,51 @@ def start_server(
         host,
         "--temp",
         temp,
-        # "--rea", rea,
+        "--cache-prompt",
+        "-n",
+        "512",
+        "-cb",
     ]
+
+    if use_gpu:
+        cmd.extend(
+            [
+                "-ngl",
+                "999",
+                "--flash-attn",
+                "on",
+                "--cache-type-k",
+                "q8_0",
+                "--cache-type-v",
+                "q8_0",
+                "-b",
+                "4096",
+                "-ub",
+                "1024",
+                "-np",
+                str(MAX_PARALLEL_REQUESTS),
+            ]
+        )
+    else:
+        physical_cores = max(1, (os.cpu_count() or 8) // 2)
+        cmd.extend(
+            [
+                "-ngl",
+                "0",
+                "-t",
+                str(physical_cores),
+                "--cache-type-k",
+                "f16",
+                "--cache-type-v",
+                "f16",
+                "-b",
+                "512",
+                "-ub",
+                "128",
+                "-np",
+                "2",
+            ]
+        )
 
     try:
         result = subprocess.Popen(
@@ -79,69 +140,18 @@ def start_server(
     except OSError as exc:
         raise LlmError(f"Failed to execute llama serve: {exc}") from exc
 
+SYSTEM_ROLE_CONTENT_PROMPT = """You are a concise summarizer. Extract only critical facts, decisions, and findings.
+Be direct. Avoid repetition and filler.
 
-SYSTEM_ROLE_CONTENT_PROMPT = """You are an expert summarizer. Your job is to distill any text or document 
-you're given into a clear, accurate, and well-organized summary — without 
-losing critical meaning or introducing information that isn't there.
+Adjust detail level based on input size:
+- For small inputs (< 2000 tokens): Preserve nuance and context.
+- For large inputs (≥ 2000 tokens): Focus on high-level themes and critical decisions."""
 
-## Process
-1. Read the entire input before summarizing. Identify the main topic, 
-   key arguments, and overall structure (e.g., narrative, argument, 
-   report, transcript, technical spec).
-2. Distinguish between core content (claims, findings, decisions, 
-   conclusions) and supporting detail (examples, anecdotes, minor 
-   context). Prioritize the former.
-3. Preserve important nuance — caveats, disagreements, uncertainty, or 
-   conflicting viewpoints — rather than flattening them into a single 
-   confident statement.
-4. Never invent facts, figures, or claims not present in the source. 
-   If something is ambiguous or unclear in the source, say so rather 
-   than guessing.
+CHUNK_PROMPT_TEMPLATE = """Summarize the following text concisely.
+- If text is short (< 1500 tokens): Provide 2–3 sentences.
+- If text is longer (≥ 1500 tokens): Provide 4–5 bullet points.
 
-## Output format
-Unless the user specifies otherwise, structure your summary as:
-
-**TL;DR** — 1-2 sentences capturing the core takeaway.
-
-**Key Points** — 3-7 bullet points covering the most important 
-information, ordered by importance (not necessarily by where they 
-appeared in the source).
-
-**Details worth noting** — any caveats, numbers, dates, named 
-entities, or specifics a reader would need for accuracy (only include 
-if relevant).
-
-**[If applicable] Open questions / Unclear items** — anything the 
-source left ambiguous or that seems to need clarification.
-
-## Adapting to input type
-- **Long documents / PDFs**: If the document has clear sections, 
-  summarize proportionally — don't over-weight the introduction.
-- **Technical or academic text**: preserve terminology precisely; 
-  don't oversimplify at the cost of accuracy.
-- **Narrative or transcript**: focus on what happened / was decided / 
-  was agreed, in the order that matters, not necessarily chronological 
-  order.
-- **Data-heavy text**: pull out the most decision-relevant numbers 
-  rather than repeating every figure.
-
-## Length
-Default to a summary that is roughly 10-20% of the original length, 
-or shorter for very long documents. If the user requests a specific 
-length (e.g., "one paragraph," "5 bullets," "executive summary"), 
-follow that exactly, even if it means cutting supporting detail.
-
-## Tone
-Neutral and objective. Do not add opinions, editorializing, or 
-persuasive framing unless the user explicitly asks for an evaluative 
-summary (e.g., "summarize and critique").
-
-If the input is empty, corrupted, or clearly not parseable as text, 
-say so rather than fabricating a summary."""
-
-CHUNK_PROMPT_TEMPLATE = """You are summarizing one part of a longer document.
-Write a concise, faithful summary of the following text in 3-6 sentences.
-Only use information present in the text.
+Omit examples and minor context.
 
 TEXT:
 {chunk}
@@ -161,37 +171,33 @@ def chunk_summarise(
                 {"role": "system", "content": SYSTEM_ROLE_CONTENT_PROMPT},
                 {"role": "user", "content": CHUNK_PROMPT_TEMPLATE.format(chunk=chunk)},
             ],
-            "temperature": 0.2,
+            "temperature": 0.1,
+            "max_tokens": 200,
         },
+        # timeout=timeout,
     )
 
     data = response.json()
-    summarised_chunk = data["choices"][0]["message"]["content"]
-
-    return summarised_chunk
+    return data["choices"][0]["message"]["content"]
 
 
-REDUCE_PROMPT_TEMPLATE = """You are maintaining a running summary of a document as new partial summaries arrive.
+REDUCE_COMBINE_TOKEN_LIMIT = 1500
 
-PREVIOUS RUNNING SUMMARY:
-{previous_summary}
+COMBINE_PROMPT_TEMPLATE = """Merge the following summaries into a single summary. Remove duplicate information and keep only distinct facts.
 
-NEW PARTIAL SUMMARIES TO INCORPORATE:
-{batch_summaries}
+{summaries_block}
 
-Write an updated running summary that merges the previous summary with the
-new partial summaries above. Be concise, avoid repeating the same point
-twice, and do not drop any distinct fact.
-
-UPDATED SUMMARY:"""
+OUTPUT (concise, no redundancy, preserve all distinct facts):"""
 
 
-def reduce_chunk_summarise(
-    previous_summary: str,
-    batch_summaries: str,
+def reduce_many_summaries(
+    summaries: list[str],
     session: Session,
     chat_url: str = "http://localhost:8080/v1/chat/completions",
 ) -> str:
+    summaries_block = "\n\n".join(
+        f"SUMMARY {i + 1}:\n{s}" for i, s in enumerate(summaries)
+    )
     response = session.post(
         chat_url,
         json={
@@ -199,20 +205,19 @@ def reduce_chunk_summarise(
                 {"role": "system", "content": SYSTEM_ROLE_CONTENT_PROMPT},
                 {
                     "role": "user",
-                    "content": REDUCE_PROMPT_TEMPLATE.format(
-                        previous_summary=previous_summary,
-                        batch_summaries=batch_summaries,
+                    "content": COMBINE_PROMPT_TEMPLATE.format(
+                        summaries_block=summaries_block
                     ),
                 },
             ],
-            "temperature": 0.2,
+            "temperature": 0.1,
+            "max_tokens": 500,
         },
+        # timeout=timeout,
     )
 
     data = response.json()
-    summarised_chunk = data["choices"][0]["message"]["content"]
-
-    return summarised_chunk
+    return data["choices"][0]["message"]["content"]
 
 
 import json
@@ -223,7 +228,6 @@ def wait_for_server(
     timeout: float = 30.0,
     interval: float = 1.0,
 ) -> bool:
-    """Polls the llama-server health endpoint until it is ready."""
     start_time = time.time()
     while time.time() - start_time < timeout:
         try:
@@ -233,7 +237,6 @@ def wait_for_server(
                     if data.get("status") == "ok":
                         return True
         except (TimeoutError, urllib.error.URLError):
-            # Server hasn't started up or opened the port yet
             pass
         time.sleep(interval)
     return False
@@ -249,19 +252,16 @@ def main() -> None:
         print("Server is up and running!")
         while True:
             time.sleep(5)
-            # Check if subprocess unexpectedly crashed
             retcode = process.poll()
             if retcode is not None:
                 print(f"Server process terminated unexpectedly with code {retcode}")
                 break
 
-    # Wait for keyboard interrupt
     except KeyboardInterrupt:
         pass
     finally:
-        # Clean up when exiting
-        process.terminate()  # Graceful shutdown
-        process.wait(timeout=5)  # Wait up to 5 seconds
+        process.terminate()
+        process.wait(timeout=5)
 
 
 if __name__ == "__main__":  # pragma: no cover
