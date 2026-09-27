@@ -140,6 +140,7 @@ def start_server(
     except OSError as exc:
         raise LlmError(f"Failed to execute llama serve: {exc}") from exc
 
+
 SYSTEM_ROLE_CONTENT_PROMPT = """You are a concise summarizer. Extract only critical facts, decisions, and findings.
 Be direct. Avoid repetition and filler.
 
