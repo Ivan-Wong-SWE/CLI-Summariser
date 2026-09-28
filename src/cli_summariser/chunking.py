@@ -91,6 +91,12 @@ def _split_paragraph_structure(text: str):
 
         ret.append(para)
 
+    if len(paragraphs) <= 1 and paragraphs:
+        candidate = re.split(r"\n+", paragraphs[0])
+        candidate = [p.strip() for p in candidate if p.strip()]
+        if len(candidate) > 1:
+            ret = candidate
+
     return ret
 
 
@@ -101,6 +107,7 @@ def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
     sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'\(])", paragraph)
 
     ret = []
+    curr = ""
     for sentence in sentences:
         sentence = sentence.strip()
 
@@ -111,7 +118,16 @@ def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
         if _token_len(sentence) >= max_tokens:
             raise ChunkingError("Wow this has absolutely no punctuation, gg I give up")
 
-        ret.append(sentence)
+        if not curr:
+            curr = sentence
+        elif _token_len(curr) + _token_len(sentence) <= max_tokens:
+            curr += " " + sentence
+        else:
+            ret.append(curr)
+            curr = sentence
+
+    if curr:
+        ret.append(curr)
 
     return ret
 
@@ -121,7 +137,6 @@ def chunk_text(text: str) -> list[str]:
 
     if not text or not text.strip():
         return []
-
     # Basic max char estimator
     paragraphs = _split_paragraph_structure(text)
     chunks: list[str] = []
@@ -130,24 +145,25 @@ def chunk_text(text: str) -> list[str]:
     if len(paragraphs) != 0:
         total_tokens = token_count(text)
         chars_per_token = len(text) / max(total_tokens, 1)
-        max_chars = int(max_tokens * chars_per_token * 0.8)
-        overlap_text_num = int(max(50, 0.1 * max_chars))
+        max_tokens = min(2000, int(max_tokens * 0.75 / 4))
+        max_chars = int(max_tokens * chars_per_token)
+        overlap_text_num = int(max(20, min(150, 0.05 * max_chars)))
     else:
         raise ChunkingError("Chunking failed, pagraph chunk is empty")
 
     # Greedily pack paragraphs for maximum context
     for paragraph in paragraphs:
         if not curr_chunk:
-            if len(paragraph) > max_chars:
+            if token_count(paragraph) > max_tokens:
                 chunks.extend(_split_sentence_or_by_token(paragraph, max_tokens))
                 curr_chunk = ""
             else:
                 curr_chunk = paragraph
-        elif len(paragraph) + len(curr_chunk) + 1 <= max_chars:
+        elif token_count(paragraph) + token_count(curr_chunk) <= max_tokens:
             curr_chunk += " " + paragraph
         else:
             chunks.append(curr_chunk)
-            if len(paragraph) > max_chars:
+            if token_count(paragraph) > max_tokens:
                 chunks.extend(_split_sentence_or_by_token(paragraph, max_tokens))
                 curr_chunk = ""
             else:
@@ -157,13 +173,19 @@ def chunk_text(text: str) -> list[str]:
     if curr_chunk:
         chunks.append(curr_chunk)
 
+    original_chunks = list(chunks)
+
     # Add overlap since each chunk is individually summarised and then reduced, needing the added context
     for i in range(1, len(chunks)):
-        prev_chunk = chunks[i - 1]
+        prev_chunk = original_chunks[i - 1]
         words = prev_chunk.split()
         overlap = " ".join(words[-overlap_text_num:])
         chunks[i] = overlap + " " + chunks[i]
+        print(
+            f"[CHUNKING DEBUG]: chunk {i - 1} has {token_count(prev_chunk)} amount of tokens"
+        )
 
+    print(f"[CHUNKING DEBUG]: {len(chunks)} chunks found")
     return chunks
 
 
