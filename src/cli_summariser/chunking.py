@@ -79,6 +79,7 @@ def _get_context_window_size(url: str = model_url):
 
 # Assume that in english, each paragraph follows 1 rough topic/point/purpose
 def _split_paragraph_structure(text: str):
+    print(f"[CHUNKING DEBUG]: first 500 chars (repr): {text[:500]!r}")
     # Split by double new lines
     paragraphs = re.split(r"\n\s*\n", text)
 
@@ -95,7 +96,7 @@ def _split_paragraph_structure(text: str):
         candidate = re.split(r"\n+", paragraphs[0])
         candidate = [p.strip() for p in candidate if p.strip()]
         if len(candidate) > 1:
-            ret = candidate
+            paragraphs = candidate
 
     return ret
 
@@ -137,10 +138,14 @@ def chunk_text(text: str) -> list[str]:
 
     if not text or not text.strip():
         return []
+
+    print(f"[CHUNKING DEBUG]: {token_count(text=text)} tokens found")
     # Basic max char estimator
     paragraphs = _split_paragraph_structure(text)
     chunks: list[str] = []
     curr_chunk = ""
+
+    print(f"[CHUNKING DEBUG]: {len(paragraphs)} paragraphs found")
 
     if len(paragraphs) != 0:
         total_tokens = token_count(text)
