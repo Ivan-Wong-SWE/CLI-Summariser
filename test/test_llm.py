@@ -1,37 +1,15 @@
-"""
-Tests for llm.py.
-
-NOTE ON A BUG IN `reduce_chunk_summarise`:
-
-REDUCE_PROMPT_TEMPLATE is a string containing the placeholders
-"{previous_summary}" and "{batch_summaries}". reduce_chunk_summarise calls
-REDUCE_PROMPT_TEMPLATE.format(chunk=chunk) -- passing a "chunk" keyword that
-the template never references.
-
-`REDUCE_PROMPT_TEMPLATE` only defines `{previous_summary}` and
-`{batch_summaries}` placeholders -- there is no `{chunk}` placeholder at all.
-`str.format(chunk=chunk)` still requires every placeholder that *is* present
-in the string to be supplied, so this call always raises
-`KeyError: 'previous_summary'` immediately, before `session.post(...)` is
-ever reached. `reduce_chunk_summarise` can therefore never succeed as
-currently written.
-
-To still get real coverage of (and confidence in) the response-handling code
-beneath that bug -- the part that would work correctly if the template bug
-were fixed -- one test monkeypatches `REDUCE_PROMPT_TEMPLATE` to a template
-that *does* contain `{chunk}`, letting execution reach `session.post` and the
-JSON-parsing logic.
-"""
-
+import json
 import subprocess
-from unittest import mock
+import urllib.error
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from cli_summariser import llm
 
-LLM_PATH = "src/summariser/llm.py"
+CHAT_URL = "http://localhost:8080/v1/chat/completions"
+POPEN = "cli_summariser.llm.subprocess.Popen"
+URLOPEN = "cli_summariser.llm.urllib.request.urlopen"
 
 
 class _FakeUrlResponse:
@@ -42,41 +20,116 @@ class _FakeUrlResponse:
         return self._body
 
 
+def _session_returning(content: str) -> MagicMock:
+    session = MagicMock()
+    session.post.return_value.json.return_value = {
+        "choices": [{"message": {"content": content}}]
+    }
+    return session
+
+
+def _health_response(status: int = 200, body: bytes = b'{"status": "ok"}'):
+    """A urlopen() result usable as a context manager."""
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.__exit__.return_value = False
+    response.status = status
+    response.read.return_value = body
+    return response
+
+
 # ---------------------------------------------------------------------------
 # _get_context_window_size()
 # ---------------------------------------------------------------------------
 
 
 class TestGetContextWindowSize:
-    def test_get_context_window_size_success(self):
+    def test_success_returns_digits_as_string(self):
         body = b'{"n_ctx": 8192}'
-        with patch(
-            "cli_summariser.llm.urllib.request.urlopen",
-            return_value=_FakeUrlResponse(body),
-        ):
+        with patch(URLOPEN, return_value=_FakeUrlResponse(body)):
             result = llm._get_context_window_size("http://127.0.0.1:8080/models")
         assert result == "8192"
 
-    def test_get_context_window_size_raises_when_n_ctx_missing(self):
+    def test_raises_when_n_ctx_missing(self):
+        """No "n_ctx" key -> first re.search is None -> .group() AttributeError."""
         body = b'{"no_such_field": true}'
         with (
-            patch(
-                "cli_summariser.llm.urllib.request.urlopen",
-                return_value=_FakeUrlResponse(body),
-            ),
+            patch(URLOPEN, return_value=_FakeUrlResponse(body)),
             pytest.raises(AttributeError),
         ):
             llm._get_context_window_size("http://127.0.0.1:8080/models")
 
-    def test_get_context_window_size_propagates_urlopen_errors(self):
+    def test_raises_when_n_ctx_has_no_digits(self):
+        body = b'{"n_ctx":"none","other":1}'
         with (
-            patch(
-                "cli_summariser.llm.urllib.request.urlopen",
-                side_effect=OSError("refused"),
-            ),
+            patch(URLOPEN, return_value=_FakeUrlResponse(body)),
+            pytest.raises(AttributeError),
+        ):
+            llm._get_context_window_size("http://127.0.0.1:8080/models")
+
+    def test_propagates_urlopen_errors(self):
+        with (
+            patch(URLOPEN, side_effect=OSError("refused")),
             pytest.raises(OSError),
         ):
             llm._get_context_window_size("http://127.0.0.1:8080/models")
+
+
+# ---------------------------------------------------------------------------
+# has_compatible_gpu()
+# ---------------------------------------------------------------------------
+
+
+class TestHasCompatibleGpu:
+    def test_true_on_macos_without_checking_nvidia(self):
+        with (
+            patch.object(llm.platform, "system", return_value="Darwin"),
+            patch.object(llm.shutil, "which") as mock_which,
+        ):
+            assert llm.has_compatible_gpu() is True
+        mock_which.assert_not_called()
+
+    def test_false_when_nvidia_smi_not_installed(self):
+        with (
+            patch.object(llm.platform, "system", return_value="Linux"),
+            patch.object(llm.shutil, "which", return_value=None),
+            patch.object(llm.subprocess, "run") as mock_run,
+        ):
+            assert llm.has_compatible_gpu() is False
+        mock_run.assert_not_called()
+
+    def test_true_when_nvidia_smi_succeeds(self):
+        with (
+            patch.object(llm.platform, "system", return_value="Linux"),
+            patch.object(llm.shutil, "which", return_value="/usr/bin/nvidia-smi"),
+            patch.object(
+                llm.subprocess, "run", return_value=MagicMock(returncode=0)
+            ) as mock_run,
+        ):
+            assert llm.has_compatible_gpu() is True
+        mock_run.assert_called_once_with(
+            ["nvidia-smi"], capture_output=False, text=False, timeout=2, check=False
+        )
+
+    def test_false_when_nvidia_smi_returns_nonzero(self):
+        with (
+            patch.object(llm.platform, "system", return_value="Linux"),
+            patch.object(llm.shutil, "which", return_value="/usr/bin/nvidia-smi"),
+            patch.object(llm.subprocess, "run", return_value=MagicMock(returncode=9)),
+        ):
+            assert llm.has_compatible_gpu() is False
+
+    @pytest.mark.parametrize(
+        "error",
+        [subprocess.TimeoutExpired(cmd="nvidia-smi", timeout=2), OSError("nope")],
+    )
+    def test_false_when_nvidia_smi_errors(self, error):
+        with (
+            patch.object(llm.platform, "system", return_value="Linux"),
+            patch.object(llm.shutil, "which", return_value="/usr/bin/nvidia-smi"),
+            patch.object(llm.subprocess, "run", side_effect=error),
+        ):
+            assert llm.has_compatible_gpu() is False
 
 
 # ---------------------------------------------------------------------------
@@ -84,47 +137,181 @@ class TestGetContextWindowSize:
 # ---------------------------------------------------------------------------
 
 
+def _base_cmd(exe, model="model.gguf", port="1234", host="0.0.0.0", temp="0.5"):
+    return [
+        str(exe),
+        "-m",
+        model,
+        "--port",
+        port,
+        "--host",
+        host,
+        "--temp",
+        temp,
+        "--cache-prompt",
+        "-n",
+        "512",
+        "-cb",
+    ]
+
+
 class TestStartServer:
     @pytest.fixture(autouse=True)
-    def _pretend_binary_exists(self, monkeypatch):
-        monkeypatch.setattr(type(llm.LLAMA_SERVER_EXE), "exists", lambda self: True)
+    def fake_binaries(self, monkeypatch, tmp_path):
+        exe = tmp_path / "llama-server.exe"
+        model = tmp_path / "model.gguf"
+        exe.write_bytes(b"")
+        model.write_bytes(b"")
+        monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", exe)
+        monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", model)
+        return exe, model
 
-    def test_start_server_success_returns_process_and_builds_expected_cmd(self):
+    def test_gpu_command_and_popen_kwargs(self, fake_binaries):
+        exe, _ = fake_binaries
         fake_process = MagicMock()
-        with patch(
-            "cli_summariser.llm.subprocess.Popen", return_value=fake_process
-        ) as mock_popen:
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=True),
+            patch(POPEN, return_value=fake_process) as mock_popen,
+        ):
             result = llm.start_server(
                 model_path="model.gguf", port="1234", host="0.0.0.0", temp="0.5"
             )
 
         assert result is fake_process
         args, kwargs = mock_popen.call_args
-        assert args[0] == [
-            str(llm.LLAMA_SERVER_EXE),
-            "-m",
-            "model.gguf",
-            "--port",
-            "1234",
-            "--host",
-            "0.0.0.0",
-            "--temp",
-            "0.5",
+        assert args[0] == _base_cmd(exe) + [
+            "-ngl",
+            "999",
+            "--flash-attn",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "-b",
+            "4096",
+            "-ub",
+            "1024",
+            "-np",
+            str(llm.MAX_PARALLEL_REQUESTS),
         ]
-        assert kwargs["text"] is True
+        assert kwargs == {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+        }
 
-    def test_fail_binary_missing_raises_llm_error(self, monkeypatch):
-        monkeypatch.setattr(type(llm.LLAMA_SERVER_EXE), "exists", lambda self: False)
-        with pytest.raises(llm.LlmError, match="not found at"):
+    def test_cpu_command(self, fake_binaries):
+        exe, _ = fake_binaries
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm.os, "cpu_count", return_value=8),
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(
+                model_path="model.gguf", port="1234", host="0.0.0.0", temp="0.5"
+            )
+
+        assert mock_popen.call_args.args[0] == _base_cmd(exe) + [
+            "-ngl",
+            "0",
+            "-t",
+            "4",
+            "--cache-type-k",
+            "f16",
+            "--cache-type-v",
+            "f16",
+            "-b",
+            "512",
+            "-ub",
+            "128",
+            "-np",
+            "2",
+        ]
+
+    @pytest.mark.parametrize(
+        "cpu_count, expected_threads",
+        [(16, "8"), (8, "4"), (2, "1"), (1, "1"), (None, "4")],
+    )
+    def test_cpu_thread_count_is_half_the_cores_with_a_floor_of_one(
+        self, cpu_count, expected_threads
+    ):
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm.os, "cpu_count", return_value=cpu_count),
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[cmd.index("-t") + 1] == expected_threads
+
+    def test_default_port_host_and_temp(self):
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[cmd.index("--port") + 1] == "8080"
+        assert cmd[cmd.index("--host") + 1] == "127.0.0.1"
+        assert cmd[cmd.index("--temp") + 1] == "0.2"
+
+    def test_raises_when_server_binary_missing(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "missing.exe")
+        with pytest.raises(llm.LlmError, match="llama-server.exe not found at"):
             llm.start_server()
 
-    def test_start_server_raises_llm_error_on_timeout_expired(self):
+    def test_raises_when_default_model_missing(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", tmp_path / "missing.gguf")
+        with pytest.raises(llm.LlmError, match="model path is required"):
+            llm.start_server()
+
+    def test_model_existence_check_uses_default_path_not_argument(
+        self, monkeypatch, tmp_path
+    ):
+        """Quirk: the check is on DEFAULT_MODEL_PATH, so a valid `model_path`
+        argument doesn't help when the default file is missing."""
+        custom = tmp_path / "custom.gguf"
+        custom.write_bytes(b"")
+        monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", tmp_path / "missing.gguf")
+        with pytest.raises(llm.LlmError, match="model path is required"):
+            llm.start_server(model_path=custom)
+
+    def test_popen_not_called_when_preconditions_fail(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "missing.exe")
+        with patch(POPEN) as mock_popen, pytest.raises(llm.LlmError):
+            llm.start_server()
+        mock_popen.assert_not_called()
+
+    def test_raises_llm_error_on_timeout_expired(self):
         with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
             patch(
-                "cli_summariser.llm.subprocess.Popen",
+                POPEN,
                 side_effect=subprocess.TimeoutExpired(cmd=["llama"], timeout=300),
             ),
-            pytest.raises(llm.LlmError, match="timed out"),
+            pytest.raises(llm.LlmError, match="timed out after 300s"),
+        ):
+            llm.start_server()
+
+    def test_timeout_message_uses_the_timeout_argument(self):
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch(
+                POPEN,
+                side_effect=subprocess.TimeoutExpired(cmd=["llama"], timeout=5),
+            ),
+            pytest.raises(llm.LlmError, match="timed out after 5s"),
+        ):
+            llm.start_server(timeout=5)
+
+    def test_raises_llm_error_when_popen_fails_with_oserror(self):
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch(POPEN, side_effect=OSError("exec format error")),
+            pytest.raises(llm.LlmError, match="Failed to execute llama serve"),
         ):
             llm.start_server()
 
@@ -135,26 +322,55 @@ class TestStartServer:
 
 
 class TestChunkSummarise:
-    def test_chunk_summarise_success_returns_message_content(self):
-        session = MagicMock()
-        session.post.return_value.json.return_value = {
-            "choices": [{"message": {"content": "a tidy summary"}}]
-        }
+    def test_success_returns_message_content(self):
+        session = _session_returning("a tidy summary")
 
         result = llm.chunk_summarise("some chunk of text", session)
 
         assert result == "a tidy summary"
-        called_url = session.post.call_args.args[0]
-        assert called_url == "http://localhost:8080/v1/chat/completions"
+        assert session.post.call_args.args[0] == CHAT_URL
 
-    def test_chunk_summarise_propagates_transport_errors(self):
+    def test_uses_custom_chat_url(self):
+        session = _session_returning("summary")
+
+        llm.chunk_summarise("chunk", session, chat_url="http://other:1234/chat")
+
+        assert session.post.call_args.args[0] == "http://other:1234/chat"
+
+    def test_sends_expected_payload(self):
+        session = _session_returning("summary")
+
+        llm.chunk_summarise("the chunk body", session)
+
+        payload = session.post.call_args.kwargs["json"]
+        system_msg, user_msg = payload["messages"]
+        assert system_msg == {
+            "role": "system",
+            "content": llm.SYSTEM_ROLE_CONTENT_PROMPT,
+        }
+        assert user_msg["role"] == "user"
+        assert user_msg["content"] == llm.CHUNK_PROMPT_TEMPLATE.format(
+            chunk="the chunk body"
+        )
+        assert payload["temperature"] == 0.1
+        assert payload["max_tokens"] == 200
+
+    def test_chunk_containing_braces_is_not_treated_as_a_placeholder(self):
+        session = _session_returning("summary")
+
+        llm.chunk_summarise("def f(): return {x}", session)
+
+        content = session.post.call_args.kwargs["json"]["messages"][1]["content"]
+        assert "def f(): return {x}" in content
+
+    def test_propagates_transport_errors(self):
         session = MagicMock()
         session.post.side_effect = ConnectionError("server unreachable")
 
         with pytest.raises(ConnectionError):
             llm.chunk_summarise("some chunk", session)
 
-    def test_chunk_summarise_raises_key_error_on_malformed_response(self):
+    def test_raises_key_error_on_malformed_response(self):
         session = MagicMock()
         session.post.return_value.json.return_value = {"unexpected": "shape"}
 
@@ -163,79 +379,173 @@ class TestChunkSummarise:
 
 
 # ---------------------------------------------------------------------------
-# reduce_chunk_summarise()
+# reduce_many_summaries()
 # ---------------------------------------------------------------------------
 
 
-class TestReduceChunkSummarise:
-    def test_success_returns_updated_summary_content(self):
-        """success case: a well-formed chat-completion response yields the
-        updated running summary, and both the previous summary and the new
-        batch summaries are embedded in the prompt sent to the session."""
-        fake_response = MagicMock()
-        fake_response.json.return_value = {
-            "choices": [{"message": {"content": "Updated running summary."}}]
-        }
-        fake_session = MagicMock()
-        fake_session.post.return_value = fake_response
+class TestReduceManySummaries:
+    def test_success_returns_merged_summary(self):
+        session = _session_returning("merged summary")
 
-        result = llm.reduce_chunk_summarise(
-            "Previous summary text.", "New batch summary text.", fake_session
+        result = llm.reduce_many_summaries(["first", "second"], session)
+
+        assert result == "merged summary"
+        assert session.post.call_args.args[0] == CHAT_URL
+
+    def test_numbers_and_joins_summaries_in_prompt(self):
+        session = _session_returning("merged")
+
+        llm.reduce_many_summaries(["first", "second", "third"], session)
+
+        content = session.post.call_args.kwargs["json"]["messages"][1]["content"]
+        expected_block = "SUMMARY 1:\nfirst\n\nSUMMARY 2:\nsecond\n\nSUMMARY 3:\nthird"
+        assert content == llm.COMBINE_PROMPT_TEMPLATE.format(
+            summaries_block=expected_block
         )
 
-        assert result == "Updated running summary."
-        fake_session.post.assert_called_once()
-        call_args, call_kwargs = fake_session.post.call_args
-        assert call_args[0] == "http://localhost:8080/v1/chat/completions"
-        prompt_content = call_kwargs["json"]["messages"][1]["content"]
-        assert "Previous summary text." in prompt_content
-        assert "New batch summary text." in prompt_content
+    def test_single_summary(self):
+        session = _session_returning("merged")
 
-    def test_success_uses_custom_chat_url(self):
-        """success case: an explicit chat_url overrides the default endpoint."""
-        fake_response = MagicMock()
-        fake_response.json.return_value = {
-            "choices": [{"message": {"content": "summary"}}]
+        llm.reduce_many_summaries(["only one"], session)
+
+        content = session.post.call_args.kwargs["json"]["messages"][1]["content"]
+        assert "SUMMARY 1:\nonly one" in content
+        assert "SUMMARY 2" not in content
+
+    def test_empty_list_still_posts_an_empty_block(self):
+        session = _session_returning("nothing")
+
+        result = llm.reduce_many_summaries([], session)
+
+        assert result == "nothing"
+        content = session.post.call_args.kwargs["json"]["messages"][1]["content"]
+        assert content == llm.COMBINE_PROMPT_TEMPLATE.format(summaries_block="")
+
+    def test_sends_expected_payload_settings(self):
+        session = _session_returning("merged")
+
+        llm.reduce_many_summaries(["a"], session)
+
+        payload = session.post.call_args.kwargs["json"]
+        assert payload["messages"][0] == {
+            "role": "system",
+            "content": llm.SYSTEM_ROLE_CONTENT_PROMPT,
         }
-        fake_session = MagicMock()
-        fake_session.post.return_value = fake_response
+        assert payload["temperature"] == 0.1
+        assert payload["max_tokens"] == 500
 
-        llm.reduce_chunk_summarise(
-            "prev",
-            "batch",
-            fake_session,
-            chat_url="http://otherhost:1234/v1/chat/completions",
-        )
+    def test_uses_custom_chat_url(self):
+        session = _session_returning("merged")
 
-        call_args, _ = fake_session.post.call_args
-        assert call_args[0] == "http://otherhost:1234/v1/chat/completions"
+        llm.reduce_many_summaries(["a"], session, chat_url="http://other:1234/chat")
 
-    def test_fail_malformed_response_raises_keyerror(self):
-        """failure case: response JSON missing the expected 'choices' key
-        propagates a KeyError rather than being silently swallowed."""
-        fake_response = MagicMock()
-        fake_response.json.return_value = {"error": "model not loaded"}
-        fake_session = MagicMock()
-        fake_session.post.return_value = fake_response
+        assert session.post.call_args.args[0] == "http://other:1234/chat"
+
+    def test_raises_key_error_on_malformed_response(self):
+        session = MagicMock()
+        session.post.return_value.json.return_value = {"error": "model not loaded"}
 
         with pytest.raises(KeyError):
-            llm.reduce_chunk_summarise("prev", "batch", fake_session)
+            llm.reduce_many_summaries(["a"], session)
 
-    def test_fail_session_post_error_propagates(self):
-        """failure case: an error raised by the HTTP session itself (e.g. a
-        connection failure) propagates unmodified."""
-        fake_session = MagicMock()
-        fake_session.post.side_effect = ConnectionError("could not connect")
+    def test_propagates_session_errors(self):
+        session = MagicMock()
+        session.post.side_effect = ConnectionError("could not connect")
 
         with pytest.raises(ConnectionError):
-            llm.reduce_chunk_summarise("prev", "batch", fake_session)
+            llm.reduce_many_summaries(["a"], session)
 
-    def test_main_starts_server_and_shuts_down_on_keyboard_interrupt(self, monkeypatch):
-        fake_process = mock.MagicMock()
+
+# ---------------------------------------------------------------------------
+# wait_for_server()
+#
+# Uses tiny real timeouts/intervals rather than patching time.
+# ---------------------------------------------------------------------------
+
+
+class TestWaitForServer:
+    def test_returns_true_when_health_is_ok(self):
+        with patch(URLOPEN, return_value=_health_response()) as mock_urlopen:
+            assert llm.wait_for_server() is True
+        mock_urlopen.assert_called_once_with("http://127.0.0.1:8080/health")
+
+    def test_uses_custom_url(self):
+        with patch(URLOPEN, return_value=_health_response()) as mock_urlopen:
+            assert llm.wait_for_server(url="http://example:9/health") is True
+        mock_urlopen.assert_called_once_with("http://example:9/health")
+
+    def test_returns_false_when_status_never_becomes_ok(self):
+        response = _health_response(body=b'{"status": "loading model"}')
+        with patch(URLOPEN, return_value=response):
+            assert llm.wait_for_server(timeout=0.05, interval=0.01) is False
+
+    def test_returns_false_when_http_status_is_not_200(self):
+        with patch(URLOPEN, return_value=_health_response(status=204)):
+            assert llm.wait_for_server(timeout=0.05, interval=0.01) is False
+
+    def test_retries_after_url_error_then_succeeds(self):
+        with patch(
+            URLOPEN,
+            side_effect=[urllib.error.URLError("refused"), _health_response()],
+        ) as mock_urlopen:
+            assert llm.wait_for_server(timeout=5, interval=0.0) is True
+        assert mock_urlopen.call_count == 2
+
+    def test_retries_after_timeout_error_then_succeeds(self):
+        with patch(
+            URLOPEN, side_effect=[TimeoutError("slow"), _health_response()]
+        ) as mock_urlopen:
+            assert llm.wait_for_server(timeout=5, interval=0.0) is True
+        assert mock_urlopen.call_count == 2
+
+    def test_returns_false_when_server_never_comes_up(self):
+        with patch(URLOPEN, side_effect=urllib.error.URLError("refused")):
+            assert llm.wait_for_server(timeout=0.05, interval=0.01) is False
+
+    def test_zero_timeout_returns_false_without_polling(self):
+        with patch(URLOPEN) as mock_urlopen:
+            assert llm.wait_for_server(timeout=0) is False
+        mock_urlopen.assert_not_called()
+
+    def test_invalid_json_body_propagates(self):
+        with (
+            patch(URLOPEN, return_value=_health_response(body=b"not json")),
+            pytest.raises(json.JSONDecodeError),
+        ):
+            llm.wait_for_server(timeout=1, interval=0.0)
+
+
+# ---------------------------------------------------------------------------
+# main()
+# ---------------------------------------------------------------------------
+
+
+class TestMain:
+    @pytest.fixture
+    def process(self, monkeypatch):
+        fake_process = MagicMock()
         monkeypatch.setattr(llm, "start_server", lambda: fake_process)
+        monkeypatch.setattr(llm.time, "sleep", lambda seconds: None)
+        return fake_process
 
-        # Simulate Ctrl+C firing while we're "idling" in the wait loop, without
-        # actually sleeping or needing a real interrupt.
+    def test_exits_loop_and_cleans_up_when_process_dies(
+        self, process, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(llm, "wait_for_server", lambda: True)
+        process.poll.side_effect = [None, 3]
+
+        llm.main()
+
+        out = capsys.readouterr().out
+        assert "Server is up and running!" in out
+        assert "terminated unexpectedly with code 3" in out
+        assert process.poll.call_count == 2
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=5)
+
+    def test_shuts_down_on_keyboard_interrupt(self, process, monkeypatch):
+        monkeypatch.setattr(llm, "wait_for_server", lambda: True)
+
         def fake_sleep(seconds):
             raise KeyboardInterrupt
 
@@ -243,26 +553,44 @@ class TestReduceChunkSummarise:
 
         llm.main()  # should not raise
 
-        fake_process.terminate.assert_called_once()
-        fake_process.wait.assert_called_once_with(timeout=5)
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=5)
 
-    def test_main_cleans_up_even_if_loop_raises_other_than_keyboard_interrupt(
-        self,
-        monkeypatch,
+    def test_raises_and_cleans_up_when_server_never_becomes_ready(
+        self, process, monkeypatch
     ):
-        fake_process = mock.MagicMock()
-        monkeypatch.setattr(llm, "start_server", lambda: fake_process)
+        monkeypatch.setattr(llm, "wait_for_server", lambda: False)
+
+        with pytest.raises(llm.LlmError, match="failed to become ready"):
+            llm.main()
+
+        process.poll.assert_not_called()
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=5)
+
+    def test_cleans_up_when_loop_raises_unexpected_error(self, process, monkeypatch):
+        monkeypatch.setattr(llm, "wait_for_server", lambda: True)
 
         def fake_sleep(seconds):
             raise RuntimeError("something else went wrong")
 
         monkeypatch.setattr(llm.time, "sleep", fake_sleep)
 
-        try:
+        with pytest.raises(RuntimeError, match="something else"):
             llm.main()
-        except RuntimeError:
-            pass
 
-        # finally: block must still run regardless of exception type
-        fake_process.terminate.assert_called_once()
-        fake_process.wait.assert_called_once_with(timeout=5)
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=5)
+
+    def test_start_server_failure_propagates_before_waiting(self, monkeypatch):
+        def boom():
+            raise llm.LlmError("binary missing")
+
+        monkeypatch.setattr(llm, "start_server", boom)
+        mock_wait = MagicMock()
+        monkeypatch.setattr(llm, "wait_for_server", mock_wait)
+
+        with pytest.raises(llm.LlmError, match="binary missing"):
+            llm.main()
+
+        mock_wait.assert_not_called()

@@ -1,7 +1,7 @@
-import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
+import requests
 from pypdf import PdfReader
 
 
@@ -33,15 +33,27 @@ def _is_url(source: str) -> bool:
 
 
 def _extract_from_url(url: str) -> str:
-    try:
-        text = urllib.request.urlopen(url)
-    except urllib.error.HTTPError as e:
-        raise TextExtractError(f"Failed to fetch {url}: {e}") from e
-    except Exception as e:
-        raise TextExtractError(f"Error retrieving {url}: {e}") from e
+    from bs4 import BeautifulSoup
 
-    if not text and not text.strip():
-        raise TextExtractError("No content extracted from url")
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
+    try:
+        response = requests.get(url, headers=headers, timeout=10)
+        response.raise_for_status()
+        soup = BeautifulSoup(response.content, "html.parser")
+
+        # Remove script and style tags
+        for tag in soup(["script", "style", "nav", "footer"]):
+            tag.decompose()
+
+        # Get text
+        text = soup.get_text(separator="\n", strip=True)
+    except requests.RequestException as e:
+        raise TextExtractError(f"Failed to fetch {url}: {e}") from e
+
+    if not text:
+        raise TextExtractError("No content was extracted from the URL")
 
     return text
 

@@ -3,6 +3,7 @@ from pathlib import Path
 import click
 import questionary
 import requests
+from rich.progress import Progress, TextColumn, TimeElapsedColumn
 
 from cli_summariser.chunking import ChunkingError
 from cli_summariser.extract_text import TextExtractError
@@ -75,8 +76,20 @@ def interactive():
                             source_choice
                         )
 
-                    summary = summarise(input=source, session=session)
-
+                    try:
+                        with Progress(
+                            TextColumn("[progress.description]{task.description}"),
+                            TimeElapsedColumn(),
+                            transient=False,
+                        ) as progress:
+                            progress.add_task("Total summarisation time", total=None)
+                            summary = summarise(input=source, session=session)
+                    except Exception as e:
+                        print(f"[DEBUG] summarise raised: {type(e).__name__}: {e}")
+                        print(
+                            f"[DEBUG] llama-server process still alive? poll()={process.poll()}"
+                        )
+                        raise
                     if not summary:
                         raise SummarisationError("No summary was generated")
 
