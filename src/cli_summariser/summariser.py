@@ -2,16 +2,59 @@ from concurrent.futures import ThreadPoolExecutor
 
 from requests import Session
 
-from .chunking import ChunkingError, chunk_text
+from .chunking import ChunkingError, chunk_text, token_count
 from .extract_text import TextExtractError, extract_text
-from .llm import LlmError, chunk_summarise, reduce_chunk_summarise
+from .llm import (
+    MAX_PARALLEL_REQUESTS,
+    REDUCE_COMBINE_TOKEN_LIMIT,
+    LlmError,
+    chunk_summarise,
+    reduce_many_summaries,
+)
+
+# Wider fan-in than binary pairing when a single combine call won't fit
+# everything: shrinks tree depth from ceil(log2(n)) to ceil(log_k(n)).
+REDUCE_GROUP_SIZE = 4
 
 
 class SummarisationError(RuntimeError):
     """Raised when summarization fails."""
 
 
-async def summarise(input: str, session: Session) -> str | None:
+def _combined_token_count(summaries: list[str]) -> int:
+    return token_count("\n\n".join(summaries))
+
+
+def _merge_reduce(summaries: list[str], session: Session) -> str:
+    if len(summaries) == 1:
+        return summaries[0]
+
+    if _combined_token_count(summaries) <= REDUCE_COMBINE_TOKEN_LIMIT:
+        return reduce_many_summaries(summaries, session=session)
+
+    groups = [
+        summaries[i : i + REDUCE_GROUP_SIZE]
+        for i in range(0, len(summaries), REDUCE_GROUP_SIZE)
+    ]
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_REQUESTS) as executor:
+        futures = [
+            (
+                executor.submit(reduce_many_summaries, group, session)
+                if len(group) > 1
+                else None
+            )
+            for group in groups
+        ]
+        reduced = [
+            group[0] if future is None else future.result()
+            for future, group in zip(futures, groups)
+        ]
+
+    return _merge_reduce(reduced, session)
+
+
+def summarise(input: str, session: Session) -> str | None:
     try:
         text = extract_text(source=input)
 
@@ -23,10 +66,7 @@ async def summarise(input: str, session: Session) -> str | None:
         if not chunks:
             raise SummarisationError("No chunks were found")
 
-        pool = ThreadPoolExecutor()
-        session = Session()
-        # Summarise each chunk
-        with ThreadPoolExecutor(max_workers=pool._max_workers) as executor:
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL_REQUESTS) as executor:
             futures = [
                 executor.submit(chunk_summarise, chunk, session) for chunk in chunks
             ]
@@ -35,45 +75,7 @@ async def summarise(input: str, session: Session) -> str | None:
         if len(chunk_summaries) == 1:
             return chunk_summaries[0]
 
-        # Hierarchically reduce summaries
-        current_summaries = chunk_summaries
-        running_summary = ""
-        batch_size = 2
-
-        while len(current_summaries) > 1:
-            # Chunk summaries are split into pairs to be reduced
-            batches = [
-                current_summaries[i : i + batch_size]
-                for i in range(0, len(current_summaries), batch_size)
-            ]
-
-            with ThreadPoolExecutor(max_workers=pool._max_workers) as executor:
-                futures_map = {}
-                next_batch: list[str] = [""] * len(batches)
-
-                for batch_idx, batch in enumerate(batches):
-                    if len(batch) == 1:
-                        next_batch[batch_idx] = batch[0]  # Pass through unchanged
-                    else:
-                        combined = " ".join(batch)
-                        future = executor.submit(
-                            reduce_chunk_summarise,
-                            previous_summary=running_summary,
-                            batch_summaries=combined,
-                            session=session,
-                        )
-                        futures_map[future] = batch_idx
-
-                for future, batch_idx in futures_map.items():
-                    result = future.result()
-                    next_batch[batch_idx] = result
-
-                    # Update accumulated summary
-                    running_summary = result
-
-            current_summaries = next_batch
-
-        return current_summaries[0]
+        return _merge_reduce(chunk_summaries, session)
 
     except TextExtractError as e:
         raise SummarisationError(f"Text extraction failed: {e}") from e
