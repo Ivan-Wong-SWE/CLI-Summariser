@@ -373,16 +373,16 @@ class TestChunkText:
         assert result[0] == para_a
         assert result[1] == " ".join(words_a[-20:]) + " " + para_b
 
-    def test_max_tokens_is_capped_at_2000(self, char_tokens):
-        """ctx 100000 would give 18750 tokens, but it is capped at 2000, so
-        1500 + 1000 chars must be split into two chunks."""
+    def test_max_tokens_is_capped_at_3000(self, char_tokens):
+        """ctx 100000 would give 18750 tokens, but it is capped at 3000, so
+        1500 + 1000 chars fit in a single chunk."""
         para_a = "a" * 1500
         para_b = "b" * 1000
 
         with _ctx(100000):
             result = chunking.chunk_text(f"{para_a}\n\n{para_b}")
 
-        assert result == [para_a, f"{para_a} {para_b}"]
+        assert result == [f"{para_a} {para_b}"]
 
 
 # ---------------------------------------------------------------------------
