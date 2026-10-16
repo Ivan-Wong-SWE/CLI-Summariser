@@ -13,6 +13,7 @@ dependencies = [
     "pytest>=9.1.1",
     "requests>=2.34.2",
     "pypdf>=4.0",
+    "fonttools>=4.0",
     "coverage>=7.16.0",
     "llama-cpp-python>=0.3.35",
     "ruff>=0.16.7",
