@@ -201,12 +201,12 @@ class TestSplitParagraphStructure:
     def test_returns_empty_list_for_whitespace(self):
         assert chunking._split_paragraph_structure("   \n\n  ") == []
 
-    def test_single_newlines_are_not_split(self):
-        """Current behaviour: the single-newline fallback reassigns
-        `paragraphs` but the function returns `ret`, so text without blank
-        lines stays one paragraph (newline preserved)."""
+    def test_single_newlines_are_split(self):
+        """Single-newline fallback: text without blank lines is split on
+        newlines when that yields multiple non-empty paragraphs."""
         assert chunking._split_paragraph_structure("Line one.\nLine two.") == [
-            "Line one.\nLine two."
+            "Line one.",
+            "Line two.",
         ]
 
     def test_raises_for_non_string_input(self):
@@ -279,10 +279,10 @@ class TestChunkText:
             text = "Short para one.\n\nShort para two."
             assert chunking.chunk_text(text) == ["Short para one. Short para two."]
 
-    def test_single_newline_text_is_one_chunk_with_newline_preserved(self, char_tokens):
+    def test_single_newline_text_is_split_then_merged(self, char_tokens):
         with _ctx(1000):
             assert chunking.chunk_text("Line one.\nLine two.") == [
-                "Line one.\nLine two."
+                "Line one. Line two."
             ]
 
     def test_raises_when_sentence_exceeds_max_tokens(self, char_tokens):
@@ -373,16 +373,16 @@ class TestChunkText:
         assert result[0] == para_a
         assert result[1] == " ".join(words_a[-20:]) + " " + para_b
 
-    def test_max_tokens_is_capped_at_2000(self, char_tokens):
-        """ctx 100000 would give 18750 tokens, but it is capped at 2000, so
-        1500 + 1000 chars must be split into two chunks."""
+    def test_max_tokens_is_capped_at_3000(self, char_tokens):
+        """ctx 100000 would give 18750 tokens, but it is capped at 3000, so
+        1500 + 1000 chars fit in a single chunk."""
         para_a = "a" * 1500
         para_b = "b" * 1000
 
         with _ctx(100000):
             result = chunking.chunk_text(f"{para_a}\n\n{para_b}")
 
-        assert result == [para_a, f"{para_a} {para_b}"]
+        assert result == [f"{para_a} {para_b}"]
 
 
 # ---------------------------------------------------------------------------
