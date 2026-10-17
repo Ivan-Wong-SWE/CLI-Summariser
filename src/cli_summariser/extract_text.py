@@ -65,7 +65,7 @@ def _extract_from_pdf(pdf_path: Path) -> str:
         # avoid quadratic string allocation over many pages.
         parts: list[str] = []
         for page in reader.pages:
-            parts.append(page.extract_text() + "n")
+            parts.append(page.extract_text() + "\n")
         text = "".join(parts)
     except Exception as e:
         raise TextExtractError(f"Error extracting text from {pdf_path}: {e}") from e
