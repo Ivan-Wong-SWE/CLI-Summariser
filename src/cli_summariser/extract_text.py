@@ -61,9 +61,12 @@ def _extract_from_url(url: str) -> str:
 def _extract_from_pdf(pdf_path: Path) -> str:
     try:
         reader = PdfReader(pdf_path)
-        text = ""
+        # Build with a list + str.join instead of repeated `text += ...` to
+        # avoid quadratic string allocation over many pages.
+        parts: list[str] = []
         for page in reader.pages:
-            text += page.extract_text() + "n"
+            parts.append(page.extract_text() + "n")
+        text = "".join(parts)
     except Exception as e:
         raise TextExtractError(f"Error extracting text from {pdf_path}: {e}") from e
 
@@ -75,10 +78,7 @@ def _extract_from_pdf(pdf_path: Path) -> str:
 
 def _extract_from_text_file(file_path: Path) -> str:
     try:
-        text = ""
-        with open(file_path, "r") as file:
-            for line in file:
-                text += line
+        text = file_path.read_text()
     except Exception as e:
         raise TextExtractError(f"Error extracting text from {file_path}: {e}") from e
 
