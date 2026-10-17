@@ -31,11 +31,30 @@ uv pip install -e ".[dev]"
 uv sync
 source venv/Scripts/activate
 
-# --- 5. Install cmake and build llama.cpp ---
+# --- 5. Install cmake and build llama.cpp with CUDA support ---
 uv tool install cmake
-# Disable test and examples for speed
-uvx cmake -B llama.cpp/build -S llama.cpp -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF# uvx cmake --build llama.cpp/build --config Release
-# Only build the llama-server, quicker build time
-uvx cmake --build llama.cpp/build --target llama-server --config Release
+pip install ninja
 
-echo "Setup complete."
+# Find vcvars64.bat for the MSVC toolchain.
+VCVARS_BAT=""
+for edition in Community Professional BuildTools Enterprise; do
+    candidate="C:/Program Files/Microsoft Visual Studio/2022/${edition}/VC/Auxiliary/Build/vcvars64.bat"
+    if [ -f "$candidate" ]; then
+        VCVARS_BAT="$candidate"
+        break
+    fi
+done
+
+if [ -z "$VCVARS_BAT" ]; then
+    echo "ERROR: Visual Studio 2022 vcvars64.bat not found. CUDA build requires MSVC." >&2
+    exit 1
+fi
+
+echo "Using vcvars64.bat: $VCVARS_BAT"
+
+# Build with Ninja generator to avoid CMake 4.4 VS-generator CUDA issues.
+# CL=/FS prevents PDB file contention during parallel MSVC compilation.
+cmd /c "call \"$VCVARS_BAT\" >nul 2>&1 && set CL=/FS && uvx cmake -B llama.cpp/build -S llama.cpp -G Ninja -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=\"86;89\" -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DCMAKE_CUDA_COMPILER=\"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3\bin\nvcc.exe\""
+cmd /c "call \"$VCVARS_BAT\" >nul 2>&1 && set CL=/FS && uvx cmake --build llama.cpp/build --target llama-server --config Release"
+
+echo "Setup complete. CUDA build done."

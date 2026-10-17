@@ -108,7 +108,7 @@ class TestHasCompatibleGpu:
         ):
             assert llm.has_compatible_gpu() is True
         mock_run.assert_called_once_with(
-            ["nvidia-smi"], capture_output=False, text=False, timeout=2, check=False
+            ["nvidia-smi"], stdout=subprocess.DEVNULL, timeout=2, check=False
         )
 
     def test_false_when_nvidia_smi_returns_nonzero(self):
@@ -133,11 +133,44 @@ class TestHasCompatibleGpu:
 
 
 # ---------------------------------------------------------------------------
+# _has_cuda_support()
+# ---------------------------------------------------------------------------
+
+
+class TestHasCudaSupport:
+    def test_true_when_cuda_dll_exists_windows(self, monkeypatch, tmp_path):
+        dll = tmp_path / "ggml-cuda.dll"
+        dll.write_bytes(b"")
+        monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "llama-server.exe")
+        with patch.object(llm.platform, "system", return_value="Windows"):
+            assert llm._has_cuda_support() is True
+
+    def test_false_when_cuda_dll_missing_windows(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "llama-server.exe")
+        with patch.object(llm.platform, "system", return_value="Windows"):
+            assert llm._has_cuda_support() is False
+
+    def test_false_on_linux_without_so(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "llama-server")
+        with patch.object(llm.platform, "system", return_value="Linux"):
+            assert llm._has_cuda_support() is False
+
+    def test_true_on_linux_with_so(self, monkeypatch, tmp_path):
+        so = tmp_path / "libggml-cuda.so"
+        so.write_bytes(b"")
+        monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "llama-server")
+        with patch.object(llm.platform, "system", return_value="Linux"):
+            assert llm._has_cuda_support() is True
+
+
+# ---------------------------------------------------------------------------
 # start_server()
 # ---------------------------------------------------------------------------
 
 
-def _base_cmd(exe, model="model.gguf", port="1234", host="0.0.0.0", temp="0.5"):
+def _base_cmd(
+    exe, model="model.gguf", port="1234", host="0.0.0.0", temp="0.5", ctx=131072
+):
     return [
         str(exe),
         "-m",
@@ -152,6 +185,8 @@ def _base_cmd(exe, model="model.gguf", port="1234", host="0.0.0.0", temp="0.5"):
         "-n",
         "512",
         "-cb",
+        "-c",
+        str(ctx),
     ]
 
 
@@ -171,6 +206,9 @@ class TestStartServer:
         fake_process = MagicMock()
         with (
             patch.object(llm, "has_compatible_gpu", return_value=True),
+            patch.object(llm, "_has_cuda_support", return_value=True),
+            patch.object(llm, "_read_startup_stderr", return_value=""),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(POPEN, return_value=fake_process) as mock_popen,
         ):
             result = llm.start_server(
@@ -196,9 +234,11 @@ class TestStartServer:
             str(llm.MAX_PARALLEL_REQUESTS),
         ]
         assert kwargs == {
-            "stdout": subprocess.PIPE,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
             "stderr": subprocess.PIPE,
             "text": True,
+            "creationflags": llm.SERVER_CREATIONFLAGS,
         }
 
     def test_cpu_command(self, fake_binaries):
@@ -206,6 +246,7 @@ class TestStartServer:
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(llm.os, "cpu_count", return_value=8),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(POPEN) as mock_popen,
         ):
             llm.start_server(
@@ -218,15 +259,17 @@ class TestStartServer:
             "-t",
             "4",
             "--cache-type-k",
-            "f16",
+            "q8_0",
             "--cache-type-v",
-            "f16",
+            "q8_0",
             "-b",
-            "512",
+            "2048",
             "-ub",
-            "128",
+            "512",
             "-np",
-            "2",
+            str(llm.CPU_PARALLEL_SLOTS),
+            "--flash-attn",
+            "on",
         ]
 
     @pytest.mark.parametrize(
@@ -239,6 +282,7 @@ class TestStartServer:
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(llm.os, "cpu_count", return_value=cpu_count),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(POPEN) as mock_popen,
         ):
             llm.start_server(model_path="model.gguf")
@@ -249,6 +293,7 @@ class TestStartServer:
     def test_default_port_host_and_temp(self):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(POPEN) as mock_popen,
         ):
             llm.start_server(model_path="model.gguf")
@@ -257,6 +302,21 @@ class TestStartServer:
         assert cmd[cmd.index("--port") + 1] == "8080"
         assert cmd[cmd.index("--host") + 1] == "127.0.0.1"
         assert cmd[cmd.index("--temp") + 1] == "0.2"
+
+    def test_uses_native_context_size_from_model(self):
+        """start_server must use the model's native context, not a hardcoded value."""
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(
+                llm, "_get_native_context_size", return_value=131072
+            ) as mock_ctx,
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        mock_ctx.assert_called_once_with("model.gguf")
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[cmd.index("-c") + 1] == "131072"
 
     def test_raises_when_server_binary_missing(self, monkeypatch, tmp_path):
         monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "missing.exe")
@@ -288,6 +348,7 @@ class TestStartServer:
     def test_raises_llm_error_on_timeout_expired(self):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(
                 POPEN,
                 side_effect=subprocess.TimeoutExpired(cmd=["llama"], timeout=300),
@@ -299,6 +360,7 @@ class TestStartServer:
     def test_timeout_message_uses_the_timeout_argument(self):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(
                 POPEN,
                 side_effect=subprocess.TimeoutExpired(cmd=["llama"], timeout=5),
@@ -310,10 +372,86 @@ class TestStartServer:
     def test_raises_llm_error_when_popen_fails_with_oserror(self):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(POPEN, side_effect=OSError("exec format error")),
             pytest.raises(llm.LlmError, match="Failed to execute llama serve"),
         ):
             llm.start_server()
+
+    # -- GPU offload warning tests --
+
+    def test_gpu_warns_when_no_cuda_dll(self, fake_binaries, capsys):
+        fake_process = MagicMock()
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=True),
+            patch.object(llm, "_has_cuda_support", return_value=False),
+            patch.object(llm, "_read_startup_stderr", return_value=""),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
+            patch(POPEN, return_value=fake_process),
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        err = capsys.readouterr().err
+        assert "CUDA support" in err
+        assert "-ngl 999" in err
+
+    def test_gpu_no_warning_when_cuda_supported(self, fake_binaries, capsys):
+        fake_process = MagicMock()
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=True),
+            patch.object(llm, "_has_cuda_support", return_value=True),
+            patch.object(llm, "_read_startup_stderr", return_value=""),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
+            patch(POPEN, return_value=fake_process),
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        err = capsys.readouterr().err
+        assert "WARNING" not in err
+
+    def test_gpu_warns_when_server_reports_no_gpu_support(self, fake_binaries, capsys):
+        fake_process = MagicMock()
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=True),
+            patch.object(llm, "_has_cuda_support", return_value=True),
+            patch.object(
+                llm,
+                "_read_startup_stderr",
+                return_value="compiled without GPU support",
+            ),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
+            patch(POPEN, return_value=fake_process),
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        err = capsys.readouterr().err
+        assert "compiled without GPU support" in err
+
+    def test_gpu_no_warning_when_startup_output_is_clean(self, fake_binaries, capsys):
+        fake_process = MagicMock()
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=True),
+            patch.object(llm, "_has_cuda_support", return_value=True),
+            patch.object(llm, "_read_startup_stderr", return_value="ok\n"),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
+            patch(POPEN, return_value=fake_process),
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        err = capsys.readouterr().err
+        assert "WARNING" not in err
+
+    def test_no_warning_on_cpu_path(self, fake_binaries, capsys):
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm.os, "cpu_count", return_value=8),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
+            patch(POPEN),
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        err = capsys.readouterr().err
+        assert "WARNING" not in err
 
 
 # ---------------------------------------------------------------------------
