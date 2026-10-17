@@ -3,15 +3,38 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 from requests import Session
 
+from .chunking import quiet_llama_cpp
+
 url = "http://127.0.0.1:8080/models"
 
-MAX_PARALLEL_REQUESTS = 4
+MAX_PARALLEL_REQUESTS = 2
+# GPU can handle 2 parallel slots; CPU benefits from 1 to avoid context switching.
+CPU_PARALLEL_SLOTS = 1
+
+# Windows delivers console control events (Ctrl+C / Ctrl+Break) to every process
+# attached to the console, so give the server its own process group.
+SERVER_CREATIONFLAGS = (
+    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    if platform.system() == "Windows"
+    else 0
+)
+
+
+def _get_native_context_size(model_path: Path) -> int:
+    from llama_cpp import Llama
+
+    with quiet_llama_cpp():
+        llm = Llama(model_path=str(model_path), vocab_only=True, verbose=False)
+
+    return int(llm.metadata["llama.context_length"])
 
 
 class LlmError(RuntimeError):
@@ -38,7 +61,10 @@ def has_compatible_gpu() -> bool:
     if shutil.which("nvidia-smi"):
         try:
             result = subprocess.run(
-                ["nvidia-smi"], capture_output=False, text=False, timeout=2, check=False
+                ["nvidia-smi"],
+                stdout=subprocess.DEVNULL,
+                timeout=2,
+                check=False,
             )
             return result.returncode == 0
         except (subprocess.SubprocessError, OSError):
@@ -48,10 +74,37 @@ def has_compatible_gpu() -> bool:
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-LLAMA_SERVER_EXE = (
-    PROJECT_ROOT / "llama.cpp" / "build" / "bin" / "Release" / "llama-server.exe"
-)
+LLAMA_SERVER_EXE = PROJECT_ROOT / "llama.cpp" / "build" / "bin" / "llama-server.exe"
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+
+
+# Check if the platform has cuda (ggml.dll for windows, libggmml.so for linux/macos)
+def _has_cuda_support() -> bool:
+    if platform.system() == "Windows":
+        return (LLAMA_SERVER_EXE.parent / "ggml-cuda.dll").exists()
+
+    return (LLAMA_SERVER_EXE.parent / "libggml-cuda.so").exists()
+
+
+# Reads the first 10 lines of the server's stderr for the startup checks, then
+# keeps draining the pipe for the life of the process.
+def _read_startup_stderr(process: subprocess.Popen, timeout: float = 1.0) -> str:
+    lines: list[str] = []
+
+    def _reader():
+        # The pipe has to keep being read for as long as the server runs: once it
+        # fills, the server blocks writing its log and requests start failing.
+        try:
+            for line in process.stderr:
+                if len(lines) < 10:
+                    lines.append(line)
+        except (ValueError, OSError, TypeError):
+            pass
+
+    reader = threading.Thread(target=_reader, daemon=True, name="llama-server-stderr")
+    reader.start()
+    reader.join(timeout)
+    return "".join(lines)
 
 
 def start_server(
@@ -70,6 +123,16 @@ def start_server(
 
     use_gpu = has_compatible_gpu()
 
+    if use_gpu and not _has_cuda_support():
+        print(
+            "WARNING: NVIDIA GPU detected but llama-server was not built with "
+            "CUDA support (no ggml-cuda.dll found). GPU offloading (-ngl 999) "
+            "will be silently ignored. Rebuild llama.cpp with -DGGML_CUDA=ON.",
+            file=sys.stderr,
+        )
+
+    native_ctx = _get_native_context_size(model_path)
+
     cmd: list[str] = [
         str(LLAMA_SERVER_EXE),
         "-m",
@@ -84,6 +147,8 @@ def start_server(
         "-n",
         "512",
         "-cb",
+        "-c",
+        str(native_ctx),
     ]
 
     if use_gpu:
@@ -114,25 +179,40 @@ def start_server(
                 "-t",
                 str(physical_cores),
                 "--cache-type-k",
-                "f16",
+                "q8_0",
                 "--cache-type-v",
-                "f16",
+                "q8_0",
                 "-b",
-                "512",
+                "2048",
                 "-ub",
-                "128",
+                "512",
                 "-np",
-                "2",
+                str(CPU_PARALLEL_SLOTS),
+                "--flash-attn",
+                "on",
             ]
         )
 
     try:
         result = subprocess.Popen(
             cmd,
-            stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
+            creationflags=SERVER_CREATIONFLAGS,
         )
+
+        # Always drain: on GPU the first lines feed the warning check below, on
+        # CPU they are discarded but the pipe still must not fill up.
+        startup_output = _read_startup_stderr(result, timeout=1.0 if use_gpu else 0.0)
+        if use_gpu and "compiled without gpu support" in startup_output.lower():
+            print(
+                "WARNING: llama-server reports it was compiled without GPU "
+                "support. GPU offloading (-ngl 999) will be silently "
+                "ignored. Rebuild llama.cpp with -DGGML_CUDA=ON.",
+                file=sys.stderr,
+            )
 
         return result
     except subprocess.TimeoutExpired as exc:
@@ -184,11 +264,10 @@ def chunk_summarise(
 
 REDUCE_COMBINE_TOKEN_LIMIT = 1500
 
-COMBINE_PROMPT_TEMPLATE = """Merge the following summaries into a single summary. Remove duplicate information and keep only distinct facts.
+COMBINE_PROMPT_TEMPLATE = """Merge the following summaries into a single summary. Remove duplicate information and keep only distinct facts. 
+Generate a concise output proportional to the input, include any relevant section headers
 
-{summaries_block}
-
-OUTPUT (concise, no redundancy, preserve all distinct facts):"""
+{summaries_block}"""
 
 
 def reduce_many_summaries(
