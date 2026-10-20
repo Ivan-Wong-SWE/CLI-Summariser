@@ -318,11 +318,6 @@ def answer_question(
     session: Session,
     chat_url: str = "http://localhost:8080/v1/chat/completions",
 ) -> str:
-    """Answer a question against retrieved context.
-
-    Deliberately narrow: the caller decides what context is relevant (see
-    ``retrieval``), this only asks the model to stay inside it.
-    """
     response = session.post(
         chat_url,
         json={
