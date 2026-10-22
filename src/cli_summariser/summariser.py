@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 from requests import Session
 
@@ -19,6 +20,24 @@ REDUCE_GROUP_SIZE = 4
 
 class SummarisationError(RuntimeError):
     """Raised when summarization fails."""
+
+
+@dataclass(frozen=True)
+class SummaryResult:
+    """Everything needed to persist and query a summary later.
+
+    ``source`` and ``chunks`` used to be discarded once the summary was built,
+    which made it impossible to answer questions about a stored summary or to
+    look anything up in its text.
+
+    ``chunks`` is a tuple so the result is genuinely immutable: a list here
+    would still be mutable and would make ``hash(result)`` raise ``TypeError``
+    despite ``frozen=True`` promising hashability.
+    """
+
+    source: str
+    summary: str
+    chunks: tuple[str, ...]
 
 
 def _combined_token_count(summaries: list[str]) -> int:
@@ -54,7 +73,7 @@ def _merge_reduce(summaries: list[str], session: Session) -> str:
     return _merge_reduce(reduced, session)
 
 
-def summarise(input: str, session: Session) -> str | None:
+def summarise(input: str, session: Session) -> SummaryResult:
     try:
         text = extract_text(source=input)
 
@@ -73,9 +92,11 @@ def summarise(input: str, session: Session) -> str | None:
             chunk_summaries = [f.result() for f in futures]
 
         if len(chunk_summaries) == 1:
-            return chunk_summaries[0]
+            summary = chunk_summaries[0]
+        else:
+            summary = _merge_reduce(chunk_summaries, session)
 
-        return _merge_reduce(chunk_summaries, session)
+        return SummaryResult(source=text, summary=summary, chunks=tuple(chunks))
 
     except TextExtractError as e:
         raise SummarisationError(f"Text extraction failed: {e}") from e
@@ -83,5 +104,11 @@ def summarise(input: str, session: Session) -> str | None:
         raise SummarisationError(f"Chunking failed: {e}") from e
     except LlmError as e:
         raise SummarisationError(f"LLM error: {e}") from e
+    except SummarisationError:
+        # Raised above for "no text" / "no chunks". Without this pass-through
+        # the broad handler below would re-wrap it, so the user would see
+        # "Summarisation failed: No chunks were found" instead of the specific
+        # reason.
+        raise
     except Exception as e:
         raise SummarisationError(f"Summarisation failed: {e}") from e

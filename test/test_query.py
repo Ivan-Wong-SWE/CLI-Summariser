@@ -69,7 +69,7 @@ class TestAnswerQuestion:
                 context="the context", question="where is ATP made?"
             ),
         }
-        assert payload["temperature"] == 0.2
+        assert payload["temperature"] == 0.1
         assert payload["max_tokens"] == 300
 
     def test_uses_a_custom_chat_url(self):

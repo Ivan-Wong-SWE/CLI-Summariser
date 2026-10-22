@@ -127,16 +127,19 @@ def interactive():
                             redirect_stderr=False,
                         ) as progress:
                             progress.add_task("Total summarisation time", total=None)
-                            summary = summarise(input=source, session=session)
+                            result = summarise(input=source, session=session)
                     except RuntimeError as e:
                         click.echo(f"Error: {e}", err=False)
                         continue
 
-                    if not summary:
+                    # A dataclass instance is always truthy, so this has to
+                    # test the summary itself: the LLM can legitimately return
+                    # an empty string.
+                    if not result.summary:
                         click.echo("Error: No summary was generated", err=False)
                         continue
 
-                    click.echo(summary, err=False)
+                    click.echo(result.summary, err=False)
                     click.echo("Prepare your materials to be summarised!", err=False)
                 elif menu_choice == "View an old summary":
                     click.echo("Feature not implemented yet.", err=False)
