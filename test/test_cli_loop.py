@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 # Patch Progress before importing cli so we don't need a real terminal
 import cli_summariser.cli as cli_mod
+from cli_summariser import summariser as summariser_mod
 
 
 def test_loop_continues_after_summary_then_exits_on_exit():
@@ -28,9 +29,16 @@ def test_loop_continues_after_summary_then_exits_on_exit():
             "prompt_auto_url_text_input",
             return_value="test input",
         ),
-        patch.object(cli_mod, "summarise", return_value="test summary"),
+        patch.object(
+            cli_mod,
+            "summarise",
+            return_value=summariser_mod.SummaryResult(
+                source="test input",
+                summary="test summary",
+                chunks=["chunk one"],
+            ),
+        ),
         patch.object(cli_mod, "Progress") as mock_progress_cls,
-        patch("builtins.print"),
     ):
         mock_progress = MagicMock()
         mock_progress_cls.return_value.__enter__.return_value = mock_progress
@@ -46,6 +54,79 @@ def test_loop_continues_after_summary_then_exits_on_exit():
         # Server should have been terminated in finally
         fake_process.terminate.assert_called_once()
         fake_process.wait.assert_called_once_with(timeout=5)
+
+
+def test_summary_text_is_printed(capsys):
+    """The CLI must print the summary, not the dataclass repr. This asserts on
+    the real output rather than patching print, which click.echo bypasses."""
+    fake_process = MagicMock()
+
+    with (
+        patch.object(cli_mod, "start_server", return_value=fake_process),
+        patch.object(cli_mod, "wait_for_server", return_value=True),
+        patch.object(
+            cli_mod.InteractiveCLI,
+            "menu_choices",
+            side_effect=["Start a new summary", "Exit"],
+        ),
+        patch.object(cli_mod.InteractiveCLI, "prompt_source", return_value="Text"),
+        patch.object(
+            cli_mod.InteractiveCLI,
+            "prompt_auto_url_text_input",
+            return_value="test input",
+        ),
+        patch.object(
+            cli_mod,
+            "summarise",
+            return_value=summariser_mod.SummaryResult(
+                source="test input",
+                summary="the printed summary",
+                chunks=("chunk one",),
+            ),
+        ),
+        patch.object(cli_mod, "Progress"),
+    ):
+        cli_mod.interactive.callback()
+
+    out = capsys.readouterr().out
+    assert "the printed summary" in out
+    assert "SummaryResult(" not in out
+
+
+def test_an_empty_summary_is_reported_as_an_error(capsys):
+    """A dataclass instance is always truthy, so the guard has to test the
+    summary text itself. Without it an empty LLM reply prints a blank line."""
+    fake_process = MagicMock()
+
+    with (
+        patch.object(cli_mod, "start_server", return_value=fake_process),
+        patch.object(cli_mod, "wait_for_server", return_value=True),
+        patch.object(
+            cli_mod.InteractiveCLI,
+            "menu_choices",
+            side_effect=["Start a new summary", "Exit"],
+        ),
+        patch.object(cli_mod.InteractiveCLI, "prompt_source", return_value="Text"),
+        patch.object(
+            cli_mod.InteractiveCLI,
+            "prompt_auto_url_text_input",
+            return_value="test input",
+        ),
+        patch.object(
+            cli_mod,
+            "summarise",
+            return_value=summariser_mod.SummaryResult(
+                source="test input",
+                summary="",
+                chunks=("chunk one",),
+            ),
+        ),
+        patch.object(cli_mod, "Progress"),
+    ):
+        cli_mod.interactive.callback()
+
+    out = capsys.readouterr().out
+    assert "Error: No summary was generated" in out
 
 
 def test_chunking_import_does_not_replace_stderr():

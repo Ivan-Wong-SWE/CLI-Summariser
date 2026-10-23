@@ -300,6 +300,45 @@ def reduce_many_summaries(
     return data["choices"][0]["message"]["content"]
 
 
+QA_SYSTEM_ROLE_PROMPT = """You answer questions using ONLY the supplied context.
+If the context does not contain the answer, say so plainly.
+Never invent facts that are not in the context."""
+
+QA_PROMPT_TEMPLATE = """CONTEXT:
+{context}
+
+QUESTION: {question}
+
+ANSWER:"""
+
+
+def answer_question(
+    question: str,
+    context: str,
+    session: Session,
+    chat_url: str = "http://localhost:8080/v1/chat/completions",
+) -> str:
+    response = session.post(
+        chat_url,
+        json={
+            "messages": [
+                {"role": "system", "content": QA_SYSTEM_ROLE_PROMPT},
+                {
+                    "role": "user",
+                    "content": QA_PROMPT_TEMPLATE.format(
+                        context=context, question=question
+                    ),
+                },
+            ],
+            "temperature": 0.1,
+            "max_tokens": 300,
+        },
+    )
+
+    data = response.json()
+    return data["choices"][0]["message"]["content"]
+
+
 import json
 
 

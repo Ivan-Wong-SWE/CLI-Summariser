@@ -1,0 +1,186 @@
+import dataclasses
+from unittest.mock import MagicMock
+
+import pytest
+
+from cli_summariser import summariser
+from cli_summariser.summariser import SummarisationError, SummaryResult
+
+
+@pytest.fixture
+def session():
+    return MagicMock()
+
+
+def _stub_pipeline(
+    monkeypatch, *, text="the source text", chunks=None, summary="the summary"
+):
+    """Replace the three externals ``summarise`` talks to."""
+    produced = list(chunks) if chunks is not None else ["one chunk"]
+    monkeypatch.setattr(summariser, "extract_text", lambda source: text)
+    monkeypatch.setattr(summariser, "chunk_text", lambda text: produced)
+    monkeypatch.setattr(summariser, "chunk_summarise", lambda chunk, session: summary)
+    return produced
+
+
+class TestSummariseReturnsEverythingNeededToPersist:
+    def test_returns_source_summary_and_chunks(self, monkeypatch, session):
+        """The source text and the chunks were previously discarded, which is
+        the only thing stopping the CLI from storing what it summarised."""
+        _stub_pipeline(monkeypatch, text="the source text")
+
+        result = summariser.summarise(input="anything", session=session)
+
+        assert isinstance(result, SummaryResult)
+        assert result.source == "the source text"
+        assert result.summary == "the summary"
+        assert result.chunks == ("one chunk",)
+
+    def test_chunks_carry_what_the_pipeline_produced(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch, chunks=["first", "second"])
+
+        result = summariser.summarise(input="anything", session=session)
+
+        assert result.chunks == ("first", "second")
+
+    def test_result_is_immutable_and_hashable(self, monkeypatch, session):
+        """A list here would stay mutable and make hash() raise despite
+        frozen=True promising hashability."""
+        _stub_pipeline(monkeypatch)
+
+        result = summariser.summarise(input="anything", session=session)
+
+        assert isinstance(result.chunks, tuple)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            result.summary = "mutated"
+        assert isinstance(hash(result), int)
+
+    def test_single_chunk_short_circuits_the_reduce(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch, chunks=["only"], summary="lone summary")
+        reduce_spy = MagicMock()
+        monkeypatch.setattr(summariser, "_merge_reduce", reduce_spy)
+
+        result = summariser.summarise(input="anything", session=session)
+
+        assert result.summary == "lone summary"
+        reduce_spy.assert_not_called()
+
+    def test_multiple_chunks_go_through_the_reduce(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch, chunks=["a", "b", "c"], summary="chunk summary")
+        monkeypatch.setattr(
+            summariser, "_merge_reduce", lambda summaries, session: "merged summary"
+        )
+
+        result = summariser.summarise(input="anything", session=session)
+
+        assert result.summary == "merged summary"
+
+
+class TestSummariseErrors:
+    def test_wraps_extraction_failures(self, monkeypatch, session):
+        def boom(source):
+            raise summariser.TextExtractError("bad path")
+
+        monkeypatch.setattr(summariser, "extract_text", boom)
+
+        with pytest.raises(SummarisationError, match="Text extraction failed"):
+            summariser.summarise(input="anything", session=session)
+
+    def test_rejects_empty_extracted_text(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch, text="")
+
+        with pytest.raises(SummarisationError, match="No text extracted"):
+            summariser.summarise(input="anything", session=session)
+
+    def test_wraps_chunking_failures(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch)
+        monkeypatch.setattr(
+            summariser,
+            "chunk_text",
+            lambda text: (_ for _ in ()).throw(
+                summariser.ChunkingError("no punctuation")
+            ),
+        )
+
+        with pytest.raises(SummarisationError, match="Chunking failed"):
+            summariser.summarise(input="anything", session=session)
+
+    def test_rejects_an_empty_chunk_list(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch, chunks=[])
+
+        with pytest.raises(SummarisationError, match="No chunks were found"):
+            summariser.summarise(input="anything", session=session)
+
+    def test_wraps_llm_failures(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch)
+        monkeypatch.setattr(
+            summariser,
+            "chunk_summarise",
+            lambda chunk, session: (_ for _ in ()).throw(
+                summariser.LlmError("server down")
+            ),
+        )
+
+        with pytest.raises(SummarisationError, match="LLM error"):
+            summariser.summarise(input="anything", session=session)
+
+    def test_wraps_unexpected_failures(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch)
+        monkeypatch.setattr(
+            summariser,
+            "chunk_summarise",
+            lambda chunk, session: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+
+        with pytest.raises(SummarisationError, match="Summarisation failed"):
+            summariser.summarise(input="anything", session=session)
+
+
+class TestErrorMessagesAreNotDoubleWrapped:
+    """The specific errors raised inside the try must survive intact.
+
+    Without an ``except SummarisationError: raise`` pass-through, the broad
+    handler catches them and the user sees the generic wrapper instead of the
+    actual reason. ``pytest.raises(match=...)`` only does substring matching,
+    so these assert the whole message.
+    """
+
+    def test_no_chunks_reports_only_its_own_reason(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch, chunks=[])
+
+        with pytest.raises(SummarisationError) as excinfo:
+            summariser.summarise(input="anything", session=session)
+
+        assert str(excinfo.value) == "No chunks were found"
+
+    def test_no_text_reports_only_its_own_reason(self, monkeypatch, session):
+        _stub_pipeline(monkeypatch, text="")
+
+        with pytest.raises(SummarisationError) as excinfo:
+            summariser.summarise(input="anything", session=session)
+
+        assert str(excinfo.value) == "No text extracted from input"
+
+
+class TestChunksAreADefensiveCopy:
+    def test_mutating_the_pipeline_list_does_not_change_the_result(
+        self, monkeypatch, session
+    ):
+        """``chunk_text`` hands back a list; the result must not alias it.
+
+        The list mutated below is the very one ``chunk_text`` returns, so an
+        implementation that stored the list instead of a tuple would fail.
+        """
+        produced = ["first", "second"]
+        monkeypatch.setattr(
+            summariser, "extract_text", lambda source: "the source text"
+        )
+        monkeypatch.setattr(summariser, "chunk_text", lambda text: produced)
+        monkeypatch.setattr(
+            summariser, "chunk_summarise", lambda chunk, session: "the summary"
+        )
+
+        result = summariser.summarise(input="anything", session=session)
+        produced.append("third")
+
+        assert result.chunks == ("first", "second")
