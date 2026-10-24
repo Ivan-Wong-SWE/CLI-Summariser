@@ -10,7 +10,9 @@ from rich.progress import Progress, TextColumn, TimeElapsedColumn
 from cli_summariser.chunking import ChunkingError
 from cli_summariser.extract_text import TextExtractError
 
-from .llm import LlmError, start_server, wait_for_server
+from .llm import DEFAULT_MODEL_PATH, LlmError, start_server, wait_for_server
+from .query import QueryError, ask
+from .store import Database, DatabaseError
 from .summariser import SummarisationError, summarise
 
 # How many times a prompt may fail on terminal errors before giving up.
@@ -44,7 +46,12 @@ class InteractiveCLI:
     def menu_choices() -> str:
         return questionary.select(
             "What would you like to do?",
-            choices=["Start a new summary", "View an old summary", "Exit"],
+            choices=[
+                "Start a new summary",
+                "View an old summary",
+                "Ask a question",
+                "Exit",
+            ],
         ).ask(patch_stdout=True)
 
     @staticmethod
@@ -72,6 +79,54 @@ class InteractiveCLI:
             validate=lambda path: Path(path).is_file() or "File does not exist",
         ).ask(patch_stdout=True)
 
+    @staticmethod
+    def select_summary(rows: list[dict]) -> str:
+        """Pick one stored summary; returns its id as a string, or '' if Esc."""
+        choices = [
+            {
+                "name": f"{row['id']}. {row['source_ref'][:60]} - {row['summary'][:60]}",
+                "value": str(row["id"]),
+            }
+            for row in rows
+        ]
+        return (
+            questionary.select("Which summary?", choices=choices).ask(patch_stdout=True)
+            or ""
+        )
+
+    @staticmethod
+    def prompt_question() -> str:
+        return questionary.text("Your question").ask(patch_stdout=True) or ""
+
+
+def _pick_summary(db: Database) -> dict | None:
+    """List the stored summaries and let the user choose one.
+
+    Returns the chosen row, or None when there is nothing stored, the user
+    cancels, or the database cannot be read. Every failure is reported and
+    treated as "nothing available" so that a broken database ends the current
+    action rather than the whole session.
+    """
+    try:
+        rows = db.recent_summaries()
+    except DatabaseError as e:
+        click.echo(f"Error: {e}", err=False)
+        return None
+
+    if not rows:
+        click.echo("No summaries stored yet.", err=False)
+        return None
+
+    chosen = _prompt(InteractiveCLI.select_summary, rows)
+    if not chosen:
+        return None
+
+    try:
+        return db.get_summary(int(chosen))
+    except (DatabaseError, ValueError) as e:
+        click.echo(f"Error: {e}", err=False)
+        return None
+
 
 # Automatically runs interactive cli without explicit flag usage
 @click.group(invoke_without_command=True)
@@ -90,6 +145,7 @@ def interactive():
             raise LlmError("Server failed to become ready within the timeout period.")
 
         click.echo("Server is up and running!", err=False)
+        db = Database()
         with requests.Session() as session:
             while True:
                 menu_choice = _prompt(InteractiveCLI.menu_choices)
@@ -139,11 +195,49 @@ def interactive():
                         click.echo("Error: No summary was generated", err=False)
                         continue
 
+                    # Persisting is best-effort: a broken database must not
+                    # cost the user the summary they just waited for.
+                    try:
+                        db.save_summary(
+                            source_text=result.source,
+                            source_type=source_choice.lower(),
+                            source_ref=source[:200],
+                            summary=result.summary,
+                            model=DEFAULT_MODEL_PATH.name,
+                            chunks=result.chunks,
+                        )
+                    except DatabaseError as e:
+                        click.echo(f"Warning: could not store summary: {e}", err=True)
+
                     click.echo(result.summary, err=False)
                     click.echo("Prepare your materials to be summarised!", err=False)
                 elif menu_choice == "View an old summary":
-                    click.echo("Feature not implemented yet.", err=False)
-                    continue
+                    row = _pick_summary(db)
+                    if row is None:
+                        continue
+
+                    click.echo(row["summary"], err=False)
+                elif menu_choice == "Ask a question":
+                    row = _pick_summary(db)
+                    if row is None:
+                        continue
+
+                    question = _prompt(InteractiveCLI.prompt_question)
+                    if not question:
+                        continue
+
+                    try:
+                        answer = ask(
+                            summary_id=row["id"],
+                            question=question,
+                            db=db,
+                            session=session,
+                        )
+                    except QueryError as e:
+                        click.echo(f"Error: {e}", err=False)
+                        continue
+
+                    click.echo(answer, err=False)
                 elif menu_choice == "Exit":
                     click.echo("Goodbye!", err=False)
                     break

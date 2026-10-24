@@ -35,10 +35,10 @@ __all__ = [
 class QueryError(RuntimeError):
     """Raised when a stored question cannot be answered.
 
-    This is the single error type ``ask()`` raises. Store and retrieval
-    failures are wrapped with the original exception chained as ``__cause__``;
-    a malformed LLM response still raises ``KeyError``, matching the other call
-    sites in ``llm``.
+    This is the single error type ``ask()`` raises, so a caller can recover
+    from any failure without enumerating them. Store, retrieval, transport and
+    malformed-response failures are all wrapped, with the original exception
+    chained as ``__cause__``.
     """
 
 
@@ -84,7 +84,14 @@ def ask(
         if session is None:
             raise QueryError("A live LLM session is required to answer this question")
 
-        answer = answer_question(question, context, session, chat_url=chat_url)
+        try:
+            answer = answer_question(question, context, session, chat_url=chat_url)
+        except (KeyError, ValueError) as exc:
+            # A server error payload, a truncated reply or a non-JSON body all
+            # land here. Callers get one error type instead of whichever
+            # exception the response happened to trigger.
+            raise QueryError(f"Malformed response from the LLM: {exc}") from exc
+
         store.cache_answer(key, summary_id, question, answer)
         return answer
     except QueryError:
