@@ -2,13 +2,536 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import MagicMock, call, patch
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 # Patch Progress before importing cli so we don't need a real terminal
 import cli_summariser.cli as cli_mod
 from cli_summariser import summariser as summariser_mod
+from cli_summariser.store import Database
+
+STORED_SUMMARY = "the stored summary"
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    """A real store on a throwaway database, seeded with one summary."""
+    monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "s.db"))
+    db = Database()
+    db.save_summary(
+        source_text="the source text",
+        source_type="text",
+        source_ref="pasted text",
+        summary=STORED_SUMMARY,
+        model="tiny",
+        chunks=["chunk one"],
+    )
+    return db
+
+
+def _run_cli(menu_seq, **overrides):
+    """Drive the interactive loop through ``menu_seq`` and return the mocks."""
+    fake_process = MagicMock()
+    fake_process.poll.return_value = None
+
+    patches = {
+        "start_server": patch.object(
+            cli_mod, "start_server", return_value=fake_process
+        ),
+        "wait_for_server": patch.object(cli_mod, "wait_for_server", return_value=True),
+        "menu_choices": patch.object(
+            cli_mod.InteractiveCLI, "menu_choices", side_effect=menu_seq
+        ),
+        "prompt_source": patch.object(
+            cli_mod.InteractiveCLI, "prompt_source", return_value="Text"
+        ),
+        "prompt_input": patch.object(
+            cli_mod.InteractiveCLI,
+            "prompt_auto_url_text_input",
+            return_value="test input",
+        ),
+        "select_summary": patch.object(
+            cli_mod.InteractiveCLI, "select_summary", return_value="1"
+        ),
+        "prompt_question": patch.object(
+            cli_mod.InteractiveCLI, "prompt_question", return_value="why?"
+        ),
+    }
+    patches.update(overrides)
+    return fake_process, patches
+
+
+class TestViewAnOldSummary:
+    def test_prints_the_stored_summary(self, store, capsys):
+        _, patches = _run_cli(["View an old summary", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patch.object(cli_mod, "Database", lambda: store),
+        ):
+            cli_mod.interactive.callback()
+
+        assert STORED_SUMMARY in capsys.readouterr().out
+
+    def test_reports_when_nothing_is_stored(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "empty.db"))
+        _, patches = _run_cli(["View an old summary", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patch.object(cli_mod, "Database", Database),
+        ):
+            cli_mod.interactive.callback()
+
+        assert "No summaries stored yet." in capsys.readouterr().out
+
+    def test_a_cancelled_selection_returns_to_the_menu(self, store, capsys):
+        """Esc on the picker yields '' and must not blow up."""
+        _, patches = _run_cli(["View an old summary", "Exit"])
+        patches["select_summary"] = patch.object(
+            cli_mod.InteractiveCLI, "select_summary", return_value=""
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patch.object(cli_mod, "Database", lambda: store),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert STORED_SUMMARY not in out
+        # The loop kept going and reached "Exit" without error.
+        assert "Goodbye!" in out
+
+
+class TestAskAQuestion:
+    def test_asks_the_llm_and_prints_the_answer(self, store, capsys):
+        _, patches = _run_cli(["Ask a question", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patches["prompt_question"],
+            patch.object(cli_mod, "ask", return_value="because") as mock_ask,
+            patch.object(cli_mod, "Database", lambda: store),
+        ):
+            cli_mod.interactive.callback()
+
+        assert "because" in capsys.readouterr().out
+        mock_ask.assert_called_once()
+
+    def test_passes_the_chosen_summary_and_question_to_ask(self, store):
+        _, patches = _run_cli(["Ask a question", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patches["prompt_question"],
+            patch.object(cli_mod, "ask", return_value="because") as mock_ask,
+            patch.object(cli_mod, "Database", lambda: store),
+        ):
+            cli_mod.interactive.callback()
+
+        kwargs = mock_ask.call_args.kwargs
+        assert kwargs["summary_id"] == 1
+        assert kwargs["question"] == "why?"
+        assert kwargs["db"] is store
+
+    def test_reports_when_nothing_is_stored(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "empty.db"))
+        _, patches = _run_cli(["Ask a question", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patch.object(cli_mod, "ask") as mock_ask,
+            patch.object(cli_mod, "Database", Database),
+        ):
+            cli_mod.interactive.callback()
+
+        assert "No summaries stored yet." in capsys.readouterr().out
+        mock_ask.assert_not_called()
+
+    def test_a_query_error_is_reported_and_the_loop_continues(self, store, capsys):
+        """A failing question must not kill the session."""
+        _, patches = _run_cli(["Ask a question", "View an old summary", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patches["prompt_question"],
+            patch.object(cli_mod, "ask", side_effect=cli_mod.QueryError("disk gone")),
+            patch.object(cli_mod, "Database", lambda: store),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert "Error: disk gone" in out
+        assert STORED_SUMMARY in out
+
+
+class TestMenuOffersTheNewOptions:
+    def test_menu_lists_both_history_options(self):
+        with patch.object(cli_mod.questionary, "select") as mock_select:
+            mock_select.return_value.ask.return_value = "Exit"
+            cli_mod.InteractiveCLI.menu_choices()
+
+        choices = mock_select.call_args.kwargs["choices"]
+        assert choices == [
+            "Start a new summary",
+            "View an old summary",
+            "Ask a question",
+            "Exit",
+        ]
+
+
+class TestSelectSummary:
+    ROWS: ClassVar = [
+        {"id": 1, "source_ref": "pasted text", "summary": "first summary"},
+        {"id": 2, "source_ref": "https://example.com", "summary": "second summary"},
+    ]
+
+    def test_returns_the_chosen_id_as_a_string(self):
+        with patch.object(cli_mod.questionary, "select") as mock_select:
+            mock_select.return_value.ask.return_value = "2"
+
+            assert cli_mod.InteractiveCLI.select_summary(self.ROWS) == "2"
+
+    def test_builds_one_choice_per_row_with_the_id_as_value(self):
+        with patch.object(cli_mod.questionary, "select") as mock_select:
+            mock_select.return_value.ask.return_value = "1"
+            cli_mod.InteractiveCLI.select_summary(self.ROWS)
+
+        choices = mock_select.call_args.kwargs["choices"]
+        assert [c["value"] for c in choices] == ["1", "2"]
+        assert "first summary" in choices[0]["name"]
+        assert "https://example.com" in choices[1]["name"]
+
+    def test_escaping_the_picker_yields_an_empty_string(self):
+        """Esc returns None, which the caller treats as "cancel"."""
+        with patch.object(cli_mod.questionary, "select") as mock_select:
+            mock_select.return_value.ask.return_value = None
+
+            assert cli_mod.InteractiveCLI.select_summary(self.ROWS) == ""
+
+
+class TestPromptQuestion:
+    def test_returns_the_typed_question(self):
+        with patch.object(cli_mod.questionary, "text") as mock_text:
+            mock_text.return_value.ask.return_value = "why?"
+
+            assert cli_mod.InteractiveCLI.prompt_question() == "why?"
+
+    def test_cancelled_input_yields_an_empty_string(self):
+        with patch.object(cli_mod.questionary, "text") as mock_text:
+            mock_text.return_value.ask.return_value = None
+
+            assert cli_mod.InteractiveCLI.prompt_question() == ""
+
+
+class TestFailuresDoNotEndTheSession:
+    """A broken database or a malformed LLM reply must cost the current action,
+    not the whole session."""
+
+    def test_a_database_error_on_view_is_reported_and_the_loop_continues(self, capsys):
+        class BrokenStore:
+            def recent_summaries(self, limit=10):
+                raise cli_mod.DatabaseError("disk gone")
+
+        _, patches = _run_cli(["View an old summary", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patch.object(cli_mod, "Database", BrokenStore),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert "Error: disk gone" in out
+        assert "Goodbye!" in out
+
+    def test_a_database_error_on_ask_is_reported_and_the_loop_continues(self, capsys):
+        class BrokenStore:
+            def recent_summaries(self, limit=10):
+                raise cli_mod.DatabaseError("disk gone")
+
+        _, patches = _run_cli(["Ask a question", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patch.object(cli_mod, "ask") as mock_ask,
+            patch.object(cli_mod, "Database", BrokenStore),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert "Error: disk gone" in out
+        assert "Goodbye!" in out
+        mock_ask.assert_not_called()
+
+    def test_a_database_error_while_reading_the_chosen_row_is_reported(self, capsys):
+        class BrokenStore:
+            def recent_summaries(self, limit=10):
+                return [{"id": 1, "source_ref": "r", "summary": "s"}]
+
+            def get_summary(self, summary_id):
+                raise cli_mod.DatabaseError("disk gone")
+
+        _, patches = _run_cli(["View an old summary", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patch.object(cli_mod, "Database", BrokenStore),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert "Error: disk gone" in out
+        assert "Goodbye!" in out
+
+    def test_a_malformed_llm_response_is_reported_and_the_loop_continues(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """A server error payload used to raise KeyError out of the loop."""
+        monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "s.db"))
+        db = Database()
+        db.save_summary(
+            source_text="the source text",
+            source_type="text",
+            source_ref="pasted text",
+            summary="the final summary",
+            model="tiny",
+            chunks=["chunk one"],
+        )
+        session = MagicMock()
+        session.post.return_value.json.return_value = {"error": "model not loaded"}
+        session.__enter__.return_value = session
+
+        _, patches = _run_cli(["Ask a question", "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patches["prompt_question"],
+            patch.object(cli_mod, "Database", lambda: db),
+            patch.object(cli_mod.requests, "Session", lambda: session),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert "Malformed response from the LLM" in out
+        assert "Goodbye!" in out
+
+    def test_a_non_numeric_selection_is_reported_and_the_loop_continues(self, capsys):
+        """select_summary is a seam; a bad value must not raise ValueError."""
+
+        class FakeStore:
+            def recent_summaries(self, limit=10):
+                return [{"id": 1, "source_ref": "r", "summary": "s"}]
+
+            def get_summary(self, summary_id):
+                raise AssertionError("should not be reached with a bad id")
+
+        _, patches = _run_cli(["View an old summary", "Exit"])
+        patches["select_summary"] = patch.object(
+            cli_mod.InteractiveCLI, "select_summary", return_value="not-a-number"
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patch.object(cli_mod, "Database", FakeStore),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert "Goodbye!" in out
+
+
+class TestTheLoopEndToEnd:
+    """Drive the real store, the real retrieval and the real cache, with only
+    the LLM transport mocked. Everything else is production code."""
+
+    def test_ask_a_question_answers_then_serves_the_second_from_cache(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "s.db"))
+        db = Database()
+        db.save_summary(
+            source_text="the source text",
+            source_type="text",
+            source_ref="pasted text",
+            summary="the final summary",
+            model="tiny",
+            chunks=["chunk one", "the ATP answer lives in chunk two", "chunk three"],
+        )
+        session = MagicMock()
+        session.post.return_value.json.return_value = {
+            "choices": [{"message": {"content": "the real answer"}}]
+        }
+        # `with requests.Session() as s` rebinds s to __enter__(), so the mock
+        # has to hand back itself for the configured post() to be used.
+        session.__enter__.return_value = session
+
+        _, patches = _run_cli(["Ask a question", "Ask a question", "Exit"])
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["select_summary"],
+            patches["prompt_question"],
+            patch.object(cli_mod, "Database", lambda: db),
+            patch.object(cli_mod.requests, "Session", lambda: session),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert out.count("the real answer") == 2
+        # One LLM call for two identical questions: the second was cached.
+        assert session.post.call_count == 1
+
+    def test_a_new_summary_then_a_question_about_it(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The whole feature: summarise something, then ask about it."""
+        monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "s.db"))
+        session = MagicMock()
+        session.post.return_value.json.return_value = {
+            "choices": [{"message": {"content": "an answer"}}]
+        }
+        session.__enter__.return_value = session
+        _, patches = _run_cli(["Start a new summary", "Ask a question", "Exit"])
+        patches["summarise"] = patch.object(
+            cli_mod,
+            "summarise",
+            return_value=summariser_mod.SummaryResult(
+                source="the source text",
+                summary="a fresh summary",
+                chunks=("the ATP answer lives here",),
+            ),
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["prompt_source"],
+            patches["prompt_input"],
+            patches["summarise"],
+            patches["select_summary"],
+            patches["prompt_question"],
+            patch.object(cli_mod, "Progress"),
+            patch.object(cli_mod, "Database", Database),
+            patch.object(cli_mod.requests, "Session", lambda: session),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert "a fresh summary" in out
+        assert "an answer" in out
+        # And it really is persisted, with its chunks, for a later session.
+        stored = Database().recent_summaries()
+        assert len(stored) == 1
+        assert Database().get_chunks(stored[0]["id"])[0]["chunk_text"] == (
+            "the ATP answer lives here"
+        )
+
+
+class TestNewSummariesArePersisted:
+    def test_a_new_summary_is_saved_to_the_store(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "s.db"))
+        _, patches = _run_cli(["Start a new summary", "Exit"])
+        patches["summarise"] = patch.object(
+            cli_mod,
+            "summarise",
+            return_value=summariser_mod.SummaryResult(
+                source="test input",
+                summary="a fresh summary",
+                chunks=("chunk one",),
+            ),
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["prompt_source"],
+            patches["prompt_input"],
+            patches["summarise"],
+            patch.object(cli_mod, "Progress"),
+        ):
+            cli_mod.interactive.callback()
+
+        stored = Database().recent_summaries()
+        assert len(stored) == 1
+        assert stored[0]["summary"] == "a fresh summary"
+
+    def test_a_store_failure_warns_but_does_not_abort(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """Losing the summary to a database error must not lose the session."""
+        monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "s.db"))
+        _, patches = _run_cli(["Start a new summary", "Exit"])
+        patches["summarise"] = patch.object(
+            cli_mod,
+            "summarise",
+            return_value=summariser_mod.SummaryResult(
+                source="test input",
+                summary="a fresh summary",
+                chunks=("chunk one",),
+            ),
+        )
+
+        class BrokenStore:
+            def save_summary(self, **_kwargs):
+                raise cli_mod.DatabaseError("disk gone")
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["prompt_source"],
+            patches["prompt_input"],
+            patches["summarise"],
+            patch.object(cli_mod, "Progress"),
+            patch.object(cli_mod, "Database", BrokenStore),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr()
+        assert "a fresh summary" in out.out
+        # The warning goes to stderr so stdout stays pipeable.
+        assert "could not store summary" in out.err
 
 
 def test_loop_continues_after_summary_then_exits_on_exit():
