@@ -34,40 +34,57 @@ def store(tmp_path, monkeypatch):
 
 
 def _run_cli(menu_seq, **overrides):
-    """Drive the interactive loop through ``menu_seq`` and return the mocks."""
+    """Drive the interactive loop through ``menu_seq``.
+
+    Returns ``(fake_process, patches, mocks)``. ``patches`` are the patchers to
+    enter; ``mocks`` are the underlying mock objects, for asserting on calls.
+    """
     fake_process = MagicMock()
     fake_process.poll.return_value = None
 
+    mocks = {
+        "menu_choices": MagicMock(side_effect=menu_seq),
+        "prompt_source": MagicMock(return_value="Text"),
+        "prompt_input": MagicMock(return_value="test input"),
+        "select_summary": MagicMock(return_value="1"),
+        "prompt_question": MagicMock(return_value="why?"),
+        "prompt_after_answer": MagicMock(return_value="Back to menu"),
+    }
     patches = {
         "start_server": patch.object(
             cli_mod, "start_server", return_value=fake_process
         ),
         "wait_for_server": patch.object(cli_mod, "wait_for_server", return_value=True),
         "menu_choices": patch.object(
-            cli_mod.InteractiveCLI, "menu_choices", side_effect=menu_seq
+            cli_mod.InteractiveCLI, "menu_choices", mocks["menu_choices"]
         ),
         "prompt_source": patch.object(
-            cli_mod.InteractiveCLI, "prompt_source", return_value="Text"
+            cli_mod.InteractiveCLI, "prompt_source", mocks["prompt_source"]
         ),
         "prompt_input": patch.object(
             cli_mod.InteractiveCLI,
             "prompt_auto_url_text_input",
-            return_value="test input",
+            mocks["prompt_input"],
         ),
         "select_summary": patch.object(
-            cli_mod.InteractiveCLI, "select_summary", return_value="1"
+            cli_mod.InteractiveCLI, "select_summary", mocks["select_summary"]
         ),
         "prompt_question": patch.object(
-            cli_mod.InteractiveCLI, "prompt_question", return_value="why?"
+            cli_mod.InteractiveCLI, "prompt_question", mocks["prompt_question"]
+        ),
+        "prompt_after_answer": patch.object(
+            cli_mod.InteractiveCLI,
+            "prompt_after_answer",
+            mocks["prompt_after_answer"],
         ),
     }
     patches.update(overrides)
-    return fake_process, patches
+    return fake_process, patches, mocks
 
 
 class TestViewAnOldSummary:
     def test_prints_the_stored_summary(self, store, capsys):
-        _, patches = _run_cli(["View an old summary", "Exit"])
+        _, patches, _mocks = _run_cli(["View an old summary", "Exit"])
 
         with (
             patches["start_server"],
@@ -82,7 +99,7 @@ class TestViewAnOldSummary:
 
     def test_reports_when_nothing_is_stored(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "empty.db"))
-        _, patches = _run_cli(["View an old summary", "Exit"])
+        _, patches, _mocks = _run_cli(["View an old summary", "Exit"])
 
         with (
             patches["start_server"],
@@ -96,7 +113,7 @@ class TestViewAnOldSummary:
 
     def test_a_cancelled_selection_returns_to_the_menu(self, store, capsys):
         """Esc on the picker yields '' and must not blow up."""
-        _, patches = _run_cli(["View an old summary", "Exit"])
+        _, patches, _mocks = _run_cli(["View an old summary", "Exit"])
         patches["select_summary"] = patch.object(
             cli_mod.InteractiveCLI, "select_summary", return_value=""
         )
@@ -118,7 +135,7 @@ class TestViewAnOldSummary:
 
 class TestAskAQuestion:
     def test_asks_the_llm_and_prints_the_answer(self, store, capsys):
-        _, patches = _run_cli(["Ask a question", "Exit"])
+        _, patches, _mocks = _run_cli(["Ask a question", "Exit"])
 
         with (
             patches["start_server"],
@@ -135,7 +152,7 @@ class TestAskAQuestion:
         mock_ask.assert_called_once()
 
     def test_passes_the_chosen_summary_and_question_to_ask(self, store):
-        _, patches = _run_cli(["Ask a question", "Exit"])
+        _, patches, _mocks = _run_cli(["Ask a question", "Exit"])
 
         with (
             patches["start_server"],
@@ -155,7 +172,7 @@ class TestAskAQuestion:
 
     def test_reports_when_nothing_is_stored(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "empty.db"))
-        _, patches = _run_cli(["Ask a question", "Exit"])
+        _, patches, _mocks = _run_cli(["Ask a question", "Exit"])
 
         with (
             patches["start_server"],
@@ -171,7 +188,7 @@ class TestAskAQuestion:
 
     def test_a_query_error_is_reported_and_the_loop_continues(self, store, capsys):
         """A failing question must not kill the session."""
-        _, patches = _run_cli(["Ask a question", "View an old summary", "Exit"])
+        _, patches, _mocks = _run_cli(["Ask a question", "View an old summary", "Exit"])
 
         with (
             patches["start_server"],
@@ -187,6 +204,24 @@ class TestAskAQuestion:
         out = capsys.readouterr().out
         assert "Error: disk gone" in out
         assert STORED_SUMMARY in out
+
+
+class TestConsoleScriptEntryPoint:
+    def test_the_declared_entry_point_is_importable(self):
+        """pyproject declares `cli-summariser = "cli_summariser:main"`. Without
+        this the installed command dies with ImportError before doing anything,
+        which no unit test caught because they import cli_summariser.cli."""
+        import cli_summariser
+
+        assert callable(cli_summariser.main)
+
+    def test_main_delegates_to_the_click_group(self):
+        import cli_summariser
+
+        with patch.object(cli_summariser.cli, "cli") as mock_cli:
+            cli_summariser.main()
+
+        mock_cli.assert_called_once_with()
 
 
 class TestMenuOffersTheNewOptions:
@@ -257,7 +292,7 @@ class TestFailuresDoNotEndTheSession:
             def recent_summaries(self, limit=10):
                 raise cli_mod.DatabaseError("disk gone")
 
-        _, patches = _run_cli(["View an old summary", "Exit"])
+        _, patches, _mocks = _run_cli(["View an old summary", "Exit"])
 
         with (
             patches["start_server"],
@@ -276,7 +311,7 @@ class TestFailuresDoNotEndTheSession:
             def recent_summaries(self, limit=10):
                 raise cli_mod.DatabaseError("disk gone")
 
-        _, patches = _run_cli(["Ask a question", "Exit"])
+        _, patches, _mocks = _run_cli(["Ask a question", "Exit"])
 
         with (
             patches["start_server"],
@@ -300,7 +335,7 @@ class TestFailuresDoNotEndTheSession:
             def get_summary(self, summary_id):
                 raise cli_mod.DatabaseError("disk gone")
 
-        _, patches = _run_cli(["View an old summary", "Exit"])
+        _, patches, _mocks = _run_cli(["View an old summary", "Exit"])
 
         with (
             patches["start_server"],
@@ -333,7 +368,7 @@ class TestFailuresDoNotEndTheSession:
         session.post.return_value.json.return_value = {"error": "model not loaded"}
         session.__enter__.return_value = session
 
-        _, patches = _run_cli(["Ask a question", "Exit"])
+        _, patches, _mocks = _run_cli(["Ask a question", "Exit"])
 
         with (
             patches["start_server"],
@@ -360,7 +395,7 @@ class TestFailuresDoNotEndTheSession:
             def get_summary(self, summary_id):
                 raise AssertionError("should not be reached with a bad id")
 
-        _, patches = _run_cli(["View an old summary", "Exit"])
+        _, patches, _mocks = _run_cli(["View an old summary", "Exit"])
         patches["select_summary"] = patch.object(
             cli_mod.InteractiveCLI, "select_summary", return_value="not-a-number"
         )
@@ -376,7 +411,6 @@ class TestFailuresDoNotEndTheSession:
 
         out = capsys.readouterr().out
         assert "Goodbye!" in out
-
 
 class TestTheLoopEndToEnd:
     """Drive the real store, the real retrieval and the real cache, with only
@@ -403,7 +437,7 @@ class TestTheLoopEndToEnd:
         # has to hand back itself for the configured post() to be used.
         session.__enter__.return_value = session
 
-        _, patches = _run_cli(["Ask a question", "Ask a question", "Exit"])
+        _, patches, _mocks = _run_cli(["Ask a question", "Ask a question", "Exit"])
         with (
             patches["start_server"],
             patches["wait_for_server"],
@@ -430,7 +464,7 @@ class TestTheLoopEndToEnd:
             "choices": [{"message": {"content": "an answer"}}]
         }
         session.__enter__.return_value = session
-        _, patches = _run_cli(["Start a new summary", "Ask a question", "Exit"])
+        _, patches, _mocks = _run_cli(["Start a new summary", "Ask a question", "Exit"])
         patches["summarise"] = patch.object(
             cli_mod,
             "summarise",
@@ -470,7 +504,7 @@ class TestTheLoopEndToEnd:
 class TestNewSummariesArePersisted:
     def test_a_new_summary_is_saved_to_the_store(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "s.db"))
-        _, patches = _run_cli(["Start a new summary", "Exit"])
+        _, patches, _mocks = _run_cli(["Start a new summary", "Exit"])
         patches["summarise"] = patch.object(
             cli_mod,
             "summarise",
@@ -501,7 +535,7 @@ class TestNewSummariesArePersisted:
     ):
         """Losing the summary to a database error must not lose the session."""
         monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "s.db"))
-        _, patches = _run_cli(["Start a new summary", "Exit"])
+        _, patches, _mocks = _run_cli(["Start a new summary", "Exit"])
         patches["summarise"] = patch.object(
             cli_mod,
             "summarise",
