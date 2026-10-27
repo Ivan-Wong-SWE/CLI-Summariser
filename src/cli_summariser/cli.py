@@ -237,8 +237,14 @@ def interactive():
                     if row is None:
                         continue
 
-                    question = _prompt(InteractiveCLI.prompt_question)
-                    if question:
+                    # One summary, many questions. The picker is shown once;
+                    # the loop ends when the user leaves it or cancels the
+                    # question prompt.
+                    while True:
+                        question = _prompt(InteractiveCLI.prompt_question)
+                        if not question:
+                            break
+
                         try:
                             answer = ask(
                                 summary_id=row["id"],
@@ -250,6 +256,13 @@ def interactive():
                             click.echo(f"Error: {e}", err=False)
                         else:
                             click.echo(answer, err=False)
+
+                        after = _prompt(InteractiveCLI.prompt_after_answer)
+                        if after == "Exit":
+                            click.echo("Goodbye!", err=False)
+                            return
+                        if after != "Ask another question":
+                            break
                 elif menu_choice == "Exit":
                     click.echo("Goodbye!", err=False)
                     break
