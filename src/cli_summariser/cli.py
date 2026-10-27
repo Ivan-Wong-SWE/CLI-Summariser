@@ -98,6 +98,21 @@ class InteractiveCLI:
     def prompt_question() -> str:
         return questionary.text("Your question").ask(patch_stdout=True) or ""
 
+    @staticmethod
+    def prompt_after_answer() -> str:
+        """What to do once an answer has been shown.
+
+        Returns "" when the prompt is cancelled, which the caller treats the
+        same as "Back to menu" - cancelling should never look like an error.
+        """
+        return (
+            questionary.select(
+                "What would you like to do?",
+                choices=["Ask another question", "Back to menu", "Exit"],
+            ).ask(patch_stdout=True)
+            or ""
+        )
+
 
 def _pick_summary(db: Database) -> dict | None:
     """List the stored summaries and let the user choose one.
@@ -222,22 +237,32 @@ def interactive():
                     if row is None:
                         continue
 
-                    question = _prompt(InteractiveCLI.prompt_question)
-                    if not question:
-                        continue
+                    # One summary, many questions. The picker is shown once;
+                    # the loop ends when the user leaves it or cancels the
+                    # question prompt.
+                    while True:
+                        question = _prompt(InteractiveCLI.prompt_question)
+                        if not question:
+                            break
 
-                    try:
-                        answer = ask(
-                            summary_id=row["id"],
-                            question=question,
-                            db=db,
-                            session=session,
-                        )
-                    except QueryError as e:
-                        click.echo(f"Error: {e}", err=False)
-                        continue
+                        try:
+                            answer = ask(
+                                summary_id=row["id"],
+                                question=question,
+                                db=db,
+                                session=session,
+                            )
+                        except QueryError as e:
+                            click.echo(f"Error: {e}", err=False)
+                        else:
+                            click.echo(answer, err=False)
 
-                    click.echo(answer, err=False)
+                        after = _prompt(InteractiveCLI.prompt_after_answer)
+                        if after == "Exit":
+                            click.echo("Goodbye!", err=False)
+                            return
+                        if after != "Ask another question":
+                            break
                 elif menu_choice == "Exit":
                     click.echo("Goodbye!", err=False)
                     break

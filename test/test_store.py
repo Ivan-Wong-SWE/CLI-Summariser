@@ -3,7 +3,11 @@ import pytest
 from cli_summariser.store import PROJECT_ROOT, Database, db_path
 
 
-def test_db_path_is_inside_repo_by_default():
+def test_db_path_is_inside_repo_by_default(monkeypatch):
+    """The default is the repo root, so clear the override to test it. The
+    autouse fixture in conftest sets one for every other test."""
+    monkeypatch.delenv("CLI_SUMMARISER_DB_PATH", raising=False)
+
     path = db_path()
     assert path.name == "summaries.db"
     assert path.parent == PROJECT_ROOT
