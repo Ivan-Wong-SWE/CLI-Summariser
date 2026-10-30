@@ -13,9 +13,85 @@ This solution showcases advanced skills in data pipeline engineering and optimiz
 *   **System Optimization:** Architected the solution to prioritize computational efficiency, utilizing local, quantized models (GGUF) over cloud APIs to eliminate variable costs and latency, showcasing a commitment to efficient MLOps.
 *   **Data Pipeline Engineering:** Mastered the data flow from unstructured format (e.g. PDF) through extraction layers to structured LLM input, demonstrating strong skills in parsing, pre-processing, and prompt engineering.
 
-## Getting Started
+## How to Get Started
 
-*(Insert future instructions here)*
+`cli-summariser` can be run locally or in Docker. The Docker images build
+`llama.cpp` from the pinned commit in `scripts/setup.sh` and ship the
+`llama-server` binary renamed to `llama-server.exe` (the code in
+`src/cli_summariser/llm.py` hard-codes that name regardless of platform — the
+filesystem is named to match it, no source edits required).
+
+Inside the container the project root is `/app`, so the runtime contract holds:
+`llama.cpp/build/bin/llama-server.exe`, `models/<gguf>`, and the SQLite store
+under `/app/data`. The app listens on `127.0.0.1:8080` (health at `/health`),
+mapped to host port `8080`.
+
+### Local (Windows + CUDA GPU)
+
+Requires Visual Studio 2022 (MSVC `vcvars64.bat`) and the CUDA toolkit at
+`C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.x`. Then:
+
+```bash
+bash scripts/setup.sh          # clones llama.cpp, downloads the model, builds server
+uv sync                        # installs dependencies + the editable project
+uv run python -m src.cli_summariser.cli   # or: uv run cli-summariser
+```
+
+### Docker (CPU — any platform)
+
+CPU build works on Linux, macOS (Docker Desktop), and Windows. The ~1.5 GB model
+is downloaded at build time and baked into the image.
+
+```bash
+docker compose --profile cpu build
+docker compose --profile cpu up        # starts llama-server on :8080 and the CLI
+```
+
+To run an ad-hoc command in the CPU image:
+
+```bash
+docker compose --profile cpu run --rm cli python -c \
+  "import cli_summariser; from cli_summariser.llm import PROJECT_ROOT; print(PROJECT_ROOT)"
+```
+
+### Docker (GPU / CUDA — Linux only)
+
+```bash
+docker compose --profile gpu up --build        # CUDA image + --gpus all
+```
+
+Attach a model (the GPU image ships without one) — bind-mount a `.gguf`:
+
+```bash
+docker compose --profile gpu up --build \
+  --mount type=bind,src="$HOME/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf",dst=/app/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf
+```
+
+or override the model URL used at build time with `--build-arg MODEL_URL=...`:
+
+```bash
+docker compose --profile gpu build --build-arg MODEL_URL="file:///models/foo.gguf"
+```
+
+### Ports & key paths
+
+| What | Container path / URL |
+| --- | --- |
+| llama-server binary | `/app/llama.cpp/build/bin/llama-server.exe` (+ `libggml-cuda.so` for GPU) |
+| Model (GGUF) | `/app/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf` |
+| llama-server listen | `127.0.0.1:8080` (`/health` for readiness) |
+| Published port | `8080` on the host |
+| SQLite store | `/app/data/summaries.db` (override with `CLI_SUMMARISER_DB_PATH`) |
+| Model path override | `CLI_SUMMARISER_MODEL_PATH` env var |
+
+### What is NOT covered
+
+- **CUDA is Linux-only.** The `gpu` profile uses NVIDIA CUDA images and requires
+  `nvidia-container-toolkit`. It will not run on macOS or Windows.
+- **macOS GPU is Metal, not CUDA.** Apple Silicon can run the `cpu` image, but it
+  cannot use the CUDA `gpu` image. A CPU+/-Metal build can be produced locally
+  with `--build-arg GGML_METAL=ON` (requires a macOS llama.cpp build host); this
+  is documented but not provided as a prebuilt image.
 
 ## History & asking questions
 

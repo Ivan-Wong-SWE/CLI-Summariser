@@ -1,0 +1,73 @@
+# Docker Compose for cli-summariser.
+#
+# Two profiles:
+#   cpu  -> CPU-only image (works everywhere: Linux, macOS, Windows).
+#   gpu  -> CUDA image (Linux + NVIDIA GPU only).
+#
+# Build & run:
+#   CPU:  docker compose --profile cpu up --build
+#   GPU:  docker compose --profile gpu up --build   (requires nvidia-container-toolkit)
+#
+# NOTE on macOS GPU: Apple Silicon GPUs use Metal, NOT CUDA. CUDA images are
+#   Linux-only, so the `gpu` profile below does NOT run on macOS. macOS users
+#   must use the `cpu` image (or build a CPU+/-Metal variant locally — see the
+#   README). This is a hard platform limitation, not a config bug.
+
+services:
+  # ---------------------------------------------------------------- CPU ----
+  # CPU-only image. The default model (~1.5 GB GGUF) is downloaded at build
+  # time and baked into the image, so it is ready to run with no volume.
+  cli:
+    profiles: ["cpu"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        GGML_CUDA: "OFF"
+        GGML_METAL: "OFF"
+        BUILDER_BASE: python:3.12-slim
+        RUNTIME_BASE: python:3.12-slim
+        DOWNLOAD_MODEL: "true"
+    image: cli-summariser:cpu
+    init: true
+    ports:
+      - "8080:8080"
+    volumes:
+      # Persist the SQLite summary store across container restarts.
+      - summaries:/app/data
+    environment:
+      - CLI_SUMMARISER_DB_PATH=/app/data/summaries.db
+
+  # ---------------------------------------------------------------- GPU ----
+  # CUDA image. The 1.5 GB model is NOT baked in; mount it as a named volume
+  # (or a host bind) and point MODEL_URL at the build arg if pre-baking is ever
+  # desired. Requires NVIDIA drivers + nvidia-container-toolkit on the host.
+  cli-gpu:
+    profiles: ["gpu"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        GGML_CUDA: "ON"
+        GGML_METAL: "OFF"
+        BUILDER_BASE: nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04
+        RUNTIME_BASE: nvidia/cuda:12.8.1-runtime-ubuntu24.04
+        DOWNLOAD_MODEL: "false"
+    image: cli-summariser:gpu
+    init: true
+    # GPU reservation (compose v2 / engine >= 20.10). Requires the host to have
+    # nvidia-container-toolkit installed so Docker can expose /dev/nvidia*.
+    gpus: all
+    ports:
+      - "8080:8080"
+    volumes:
+      # Mount the model HERE (not baked into the image). Drop a .gguf file at
+      # /app/models/<name>.gguf and set CLI_SUMMARISER_MODEL_PATH if needed.
+      - models:/app/models
+      - summaries:/app/data
+    environment:
+      - CLI_SUMMARISER_DB_PATH=/app/data/summaries.db
+
+volumes:
+  models:
+  summaries:
