@@ -184,3 +184,37 @@ class TestChunksAreADefensiveCopy:
         produced.append("third")
 
         assert result.chunks == ("first", "second")
+
+
+class TestMergeReduce:
+    def test_a_single_summary_short_circuits_the_reduce(self, monkeypatch):
+        reduce_spy = MagicMock()
+        monkeypatch.setattr(summariser, "reduce_many_summaries", reduce_spy)
+
+        assert summariser._merge_reduce(["only summary"], MagicMock()) == "only summary"
+        reduce_spy.assert_not_called()
+
+    def test_an_under_limit_batch_is_reduced_in_one_call(self, monkeypatch):
+        monkeypatch.setattr(summariser, "token_count", lambda text: 10)
+        reduce_spy = MagicMock(return_value="merged summary")
+        monkeypatch.setattr(summariser, "reduce_many_summaries", reduce_spy)
+
+        assert summariser._merge_reduce(["a", "b"], MagicMock()) == "merged summary"
+        reduce_spy.assert_called_once()
+
+    def test_an_over_limit_batch_is_grouped_and_reduced_in_a_tree(self, monkeypatch):
+        """9 summaries over the combine limit fan in by REDUCE_GROUP_SIZE:
+        groups of 4, 4, 1, then a single group of 3."""
+        monkeypatch.setattr(summariser, "token_count", lambda text: 10_000)
+        calls: list[list[str]] = []
+
+        def fake_reduce(summaries, session, **kwargs):
+            calls.append(list(summaries))
+            return " ".join(summaries)
+
+        monkeypatch.setattr(summariser, "reduce_many_summaries", fake_reduce)
+
+        result = summariser._merge_reduce([f"s{i}" for i in range(9)], MagicMock())
+
+        assert [len(call) for call in calls] == [4, 4, 3]
+        assert result == " ".join(f"s{i}" for i in range(9))

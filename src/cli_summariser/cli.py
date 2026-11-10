@@ -283,5 +283,5 @@ def interactive():
             process.wait(timeout=5)  # Wait up to 5 seconds
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     cli()

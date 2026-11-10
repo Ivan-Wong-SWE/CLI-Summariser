@@ -34,3 +34,10 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["test"]
 addopts = "--ignore=llama.cpp"
+
+[tool.coverage.run]
+source = ["src"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true

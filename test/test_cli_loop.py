@@ -900,3 +900,274 @@ def test_llama_cpp_model_load_does_not_touch_std_fds():
         pass
 
     dup2.assert_not_called()
+
+
+class TestPromptRetry:
+    def test_retries_after_a_terminal_error(self, capsys):
+        ask = MagicMock(side_effect=[EOFError("eof"), "the answer"])
+
+        assert cli_mod._prompt(ask) == "the answer"
+        assert ask.call_count == 2
+        assert "Terminal error: EOFError" in capsys.readouterr().err
+
+    def test_gives_up_after_three_terminal_errors(self):
+        ask = MagicMock(side_effect=EOFError("eof"))
+
+        with pytest.raises(cli_mod.TerminalError, match="3 times in a row"):
+            cli_mod._prompt(ask)
+        assert ask.call_count == 3
+
+
+class TestPromptHelpers:
+    def test_prompt_source_autodetect_returns_autodetect(self):
+        with patch.object(cli_mod.questionary, "confirm") as mock_confirm:
+            mock_confirm.return_value.ask.return_value = True
+
+            assert cli_mod.InteractiveCLI.prompt_source() == "Autodetect"
+
+    def test_prompt_source_manual_returns_the_selected_source(self):
+        with (
+            patch.object(cli_mod.questionary, "confirm") as mock_confirm,
+            patch.object(cli_mod.questionary, "select") as mock_select,
+        ):
+            mock_confirm.return_value.ask.return_value = False
+            mock_select.return_value.ask.return_value = "File"
+
+            assert cli_mod.InteractiveCLI.prompt_source() == "File"
+
+        mock_select.assert_called_once_with(
+            "Select Source", choices=["URL", "File", "Text"]
+        )
+
+    def test_prompt_auto_url_text_input_returns_the_typed_value(self):
+        with patch.object(cli_mod.questionary, "text") as mock_text:
+            mock_text.return_value.ask.return_value = "https://example.com"
+
+            result = cli_mod.InteractiveCLI.prompt_auto_url_text_input("URL")
+
+        assert result == "https://example.com"
+        mock_text.assert_called_once_with("Input URL source")
+
+    def test_prompt_file_source_returns_the_selected_path(self):
+        with patch.object(cli_mod.questionary, "path") as mock_path:
+            mock_path.return_value.ask.return_value = "C:/docs/a.txt"
+
+            assert cli_mod.InteractiveCLI.prompt_file_source() == "C:/docs/a.txt"
+
+    def test_prompt_file_source_validate_rejects_a_missing_file(self):
+        with patch.object(cli_mod.questionary, "path") as mock_path:
+            mock_path.return_value.ask.return_value = "C:/docs/a.txt"
+            cli_mod.InteractiveCLI.prompt_file_source()
+
+        validate = mock_path.call_args.kwargs["validate"]
+        assert validate("definitely/not/here.txt") == "File does not exist"
+
+    def test_prompt_after_answer_returns_the_choice(self):
+        with patch.object(cli_mod.questionary, "select") as mock_select:
+            mock_select.return_value.ask.return_value = "Ask another question"
+
+            assert (
+                cli_mod.InteractiveCLI.prompt_after_answer() == "Ask another question"
+            )
+
+    def test_prompt_after_answer_returns_empty_string_when_cancelled(self):
+        with patch.object(cli_mod.questionary, "select") as mock_select:
+            mock_select.return_value.ask.return_value = None
+
+            assert cli_mod.InteractiveCLI.prompt_after_answer() == ""
+
+
+class TestInteractiveLoopBranches:
+    def test_server_that_never_becomes_ready_reports_the_error(self, capsys):
+        fake_process = MagicMock()
+        _, patches, _mocks = _run_cli(["Exit"])
+        patches["start_server"] = patch.object(
+            cli_mod, "start_server", return_value=fake_process
+        )
+        patches["wait_for_server"] = patch.object(
+            cli_mod, "wait_for_server", return_value=False
+        )
+
+        with patches["start_server"], patches["wait_for_server"]:
+            cli_mod.interactive.callback()
+
+        assert "Server failed to become ready" in capsys.readouterr().out
+        fake_process.terminate.assert_called_once()
+
+    def test_cancelled_menu_with_exit_confirmed_breaks_the_loop(self, capsys):
+        fake_process, patches, mocks = _run_cli([None])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patch.object(cli_mod.questionary, "confirm") as mock_confirm,
+        ):
+            mock_confirm.return_value.ask.return_value = True
+            cli_mod.interactive.callback()
+
+        # Confirming the exit prompt breaks the loop without re-showing it.
+        mocks["menu_choices"].assert_called_once()
+        fake_process.terminate.assert_called_once()
+
+    def test_cancelled_menu_without_confirmation_re_shows_the_menu(self, capsys):
+        _, patches, mocks = _run_cli([None, "Exit"])
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patch.object(cli_mod.questionary, "confirm") as mock_confirm,
+            patch.object(cli_mod, "Database", Database),
+        ):
+            mock_confirm.return_value.ask.return_value = False
+            cli_mod.interactive.callback()
+
+        assert mocks["menu_choices"].call_count == 2
+        assert "Goodbye!" in capsys.readouterr().out
+
+    def test_empty_source_choice_says_goodbye(self, capsys):
+        _, patches, _mocks = _run_cli(["Start a new summary"])
+        patches["prompt_source"] = patch.object(
+            cli_mod.InteractiveCLI, "prompt_source", return_value=""
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["prompt_source"],
+        ):
+            cli_mod.interactive.callback()
+
+        assert "Goodbye!" in capsys.readouterr().out
+
+    def test_file_source_comes_from_the_file_picker(self, capsys):
+        _, patches, _mocks = _run_cli(["Start a new summary", "Exit"])
+        patches["prompt_source"] = patch.object(
+            cli_mod.InteractiveCLI, "prompt_source", return_value="File"
+        )
+        patches["prompt_file_source"] = patch.object(
+            cli_mod.InteractiveCLI, "prompt_file_source", return_value="test input"
+        )
+        patches["summarise"] = patch.object(
+            cli_mod,
+            "summarise",
+            return_value=summariser_mod.SummaryResult(
+                source="test input", summary="a fresh summary", chunks=("chunk one",)
+            ),
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["prompt_source"],
+            patches["prompt_file_source"],
+            patches["summarise"],
+            patch.object(cli_mod, "Progress"),
+            patch.object(cli_mod, "Database", Database),
+        ):
+            cli_mod.interactive.callback()
+
+        assert "a fresh summary" in capsys.readouterr().out
+
+    def test_empty_source_says_goodbye(self, capsys):
+        _, patches, _mocks = _run_cli(["Start a new summary"])
+        patches["prompt_source"] = patch.object(
+            cli_mod.InteractiveCLI, "prompt_source", return_value="Text"
+        )
+        patches["prompt_input"] = patch.object(
+            cli_mod.InteractiveCLI, "prompt_auto_url_text_input", return_value=""
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["prompt_source"],
+            patches["prompt_input"],
+        ):
+            cli_mod.interactive.callback()
+
+        assert "Goodbye!" in capsys.readouterr().out
+
+    def test_a_summarise_failure_is_reported_and_the_loop_continues(self, capsys):
+        _, patches, _mocks = _run_cli(["Start a new summary", "Exit"])
+        patches["summarise"] = patch.object(
+            cli_mod, "summarise", side_effect=RuntimeError("boom")
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+            patches["prompt_source"],
+            patches["prompt_input"],
+            patches["summarise"],
+            patch.object(cli_mod, "Progress"),
+            patch.object(cli_mod, "Database", Database),
+        ):
+            cli_mod.interactive.callback()
+
+        out = capsys.readouterr().out
+        assert "Error: boom" in out
+        assert "Goodbye!" in out
+
+    def test_an_error_from_the_menu_is_reported_by_the_outer_handler(self, capsys):
+        _, patches, _mocks = _run_cli([])
+        patches["menu_choices"] = patch.object(
+            cli_mod.InteractiveCLI,
+            "menu_choices",
+            side_effect=cli_mod.LlmError("gpu gone"),
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+        ):
+            cli_mod.interactive.callback()
+
+        assert "Error: gpu gone" in capsys.readouterr().out
+
+    def test_keyboard_interrupt_says_goodbye(self, capsys):
+        _, patches, _mocks = _run_cli([])
+        patches["menu_choices"] = patch.object(
+            cli_mod.InteractiveCLI, "menu_choices", side_effect=KeyboardInterrupt
+        )
+
+        with (
+            patches["start_server"],
+            patches["wait_for_server"],
+            patches["menu_choices"],
+        ):
+            cli_mod.interactive.callback()
+
+        assert "Goodbye!" in capsys.readouterr().out
+
+    def test_the_group_runs_interactive_when_no_subcommand_is_given(self):
+        from click.testing import CliRunner
+
+        with (
+            patch.object(cli_mod, "start_server", return_value=MagicMock()),
+            patch.object(cli_mod, "wait_for_server", return_value=True),
+            patch.object(cli_mod.InteractiveCLI, "menu_choices", side_effect=["Exit"]),
+            patch.object(cli_mod, "Database", Database),
+        ):
+            result = CliRunner().invoke(cli_mod.cli, [])
+
+        assert result.exit_code == 0
+        assert "Goodbye!" in result.output
+
+    def test_module_entry_point_runs_the_cli(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "cli_summariser.cli", "--help"],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent / "src")},
+            check=False,
+        )
+
+        assert result.returncode == 0
+        assert "Usage" in result.stdout

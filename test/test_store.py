@@ -1,6 +1,9 @@
+import sqlite3
+
 import pytest
 
-from cli_summariser.store import PROJECT_ROOT, Database, db_path
+from cli_summariser import store
+from cli_summariser.store import PROJECT_ROOT, Database, DatabaseError, db_path
 
 
 def test_db_path_is_inside_repo_by_default(monkeypatch):
@@ -167,3 +170,34 @@ def test_keep_below_one_is_rejected(keep):
             chunks=["c"],
             keep=keep,
         )
+
+
+class TestDatabaseConnectErrorBranches:
+    def test_a_mkdir_failure_is_wrapped_in_a_database_error(self, tmp_path):
+        blocker = tmp_path / "blocker"
+        blocker.write_text("not a directory")
+        db = Database(path=blocker / "db.sqlite")
+
+        with pytest.raises(DatabaseError, match="Cannot create database directory"):
+            db.recent_summaries()
+
+    def test_a_broken_schema_is_wrapped_in_a_database_error(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(store, "SCHEMA", "THIS IS NOT VALID SQL;")
+        db = Database(path=tmp_path / "s.db")
+
+        with pytest.raises(DatabaseError, match="Failed to initialise"):
+            db.recent_summaries()
+
+    def test_a_sqlite_failure_is_wrapped_in_a_database_error(
+        self, tmp_path, monkeypatch
+    ):
+        def boom(*args, **kwargs):
+            raise sqlite3.Error("disk I/O error")
+
+        monkeypatch.setattr(store.sqlite3, "connect", boom)
+        db = Database(path=tmp_path / "s.db")
+
+        with pytest.raises(DatabaseError, match="SQLite error in"):
+            db.recent_summaries()
