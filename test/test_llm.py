@@ -1,6 +1,10 @@
+import contextlib
 import json
 import subprocess
+import sys
+import types
 import urllib.error
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -732,3 +736,53 @@ class TestMain:
             llm.main()
 
         mock_wait.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# _get_native_context_size()
+# ---------------------------------------------------------------------------
+
+
+class TestGetNativeContextSize:
+    def test_loads_the_model_and_returns_the_native_context_length(self, monkeypatch):
+        fake_llm = MagicMock()
+        fake_llm.metadata = {"llama.context_length": 131072}
+        fake_llama_cpp = types.ModuleType("llama_cpp")
+        fake_llama_cpp.Llama = MagicMock(return_value=fake_llm)
+        monkeypatch.setitem(sys.modules, "llama_cpp", fake_llama_cpp)
+        # Isolate this unit from llama_cpp's fd redirection.
+        monkeypatch.setattr(llm, "quiet_llama_cpp", lambda: contextlib.nullcontext())
+
+        result = llm._get_native_context_size(Path("model.gguf"))
+
+        assert result == 131072
+        fake_llama_cpp.Llama.assert_called_once_with(
+            model_path="model.gguf", vocab_only=True, verbose=False
+        )
+
+
+# ---------------------------------------------------------------------------
+# _read_startup_stderr()
+# ---------------------------------------------------------------------------
+
+
+class TestReadStartupStderr:
+    def test_reads_the_startup_lines_from_the_pipe(self):
+        class FakeStderr:
+            def __iter__(self):
+                return iter(["line 1\n", "line 2\n"])
+
+        process = MagicMock()
+        process.stderr = FakeStderr()
+
+        assert llm._read_startup_stderr(process, timeout=1.0) == "line 1\nline 2\n"
+
+    def test_a_stderr_pipe_that_raises_is_swallowed(self):
+        class BrokenStderr:
+            def __iter__(self):
+                raise ValueError("pipe closed")
+
+        process = MagicMock()
+        process.stderr = BrokenStderr()
+
+        assert llm._read_startup_stderr(process, timeout=0.1) == ""

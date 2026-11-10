@@ -59,6 +59,10 @@ jobs:
         env:
           CLI_SUMMARISER_MODEL_PATH: ${{ github.workspace }}/models/stories15M-q4_0.gguf
         run: uv run coverage run -m pytest
+      - name: Enforce 100% coverage
+        env:
+          CLI_SUMMARISER_MODEL_PATH: ${{ github.workspace }}/models/stories15M-q4_0.gguf
+        run: uv run coverage report --fail-under=100
       - name: Generate coverage XML
         run: uv run coverage xml
       - name: Upload coverage report
