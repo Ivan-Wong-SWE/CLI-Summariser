@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -21,3 +22,26 @@ def isolated_database(tmp_path, monkeypatch):
     that need a specific path override this with their own ``setenv``.
     """
     monkeypatch.setenv("CLI_SUMMARISER_DB_PATH", str(tmp_path / "test.db"))
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--run-e2e",
+        action="store_true",
+        default=False,
+        help="run end-to-end tests that need a real llama-server and model",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    run_e2e = (
+        config.getoption("--run-e2e") or os.environ.get("CLI_SUMMARISER_E2E") == "1"
+    )
+    for item in items:
+        # get_closest_marker, not `"e2e" in item.keywords`: pytest also puts the
+        # names of parent directories in item.keywords, so a keyword check would
+        # skip the always-run tests sitting in test/e2e/ too.
+        if item.get_closest_marker("e2e") is not None and not run_e2e:
+            item.add_marker(
+                pytest.mark.skip(reason="needs --run-e2e or CLI_SUMMARISER_E2E=1")
+            )
