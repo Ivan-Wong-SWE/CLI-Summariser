@@ -36,6 +36,7 @@ testpaths = ["test"]
 addopts = "--ignore=llama.cpp"
 markers = [
     "e2e: end-to-end tests needing a real llama-server and model (skipped unless --run-e2e)",
+    "perf: opt-in wall-clock performance timings (skipped unless --run-perf)",
 ]
 
 [tool.coverage.run]
