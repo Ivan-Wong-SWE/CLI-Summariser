@@ -1,0 +1,48 @@
+# Build context hygiene: the Dockerfile clones llama.cpp and downloads the
+# model itself, so neither belongs in the context (2 GB -> ~50 MB today).
+
+# Git / tooling
+.git
+.github
+.hermes
+.gitattributes
+
+# Python environments and caches (rebuilt by the Dockerfile)
+.venv/
+venv/
+myenv/
+myvenv/
+.avenv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# llama.cpp source: cloned and built inside the builder stage
+llama.cpp/
+
+# Models: downloaded in the build, or bind-mounted at runtime
+models/
+*.gguf
+*.bin
+
+# Runtime state: SQLite DB and its sidecars
+data/
+*.db
+*.db-wal
+*.db-shm
+summaries.db*
+
+# Local artifacts / documents that are not build inputs
+*.pdf
+*.log
+benchmark.py
+smoke_test.py
+test.py
+build_cuda_output.log
+test_docker_1/
+
+# Kept in the context: Dockerfile, docker-compose.yml, pyproject.toml,
+# uv.lock, .python-version, README.md, src/, scripts/

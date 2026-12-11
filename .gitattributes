@@ -1,0 +1,15 @@
+# Force LF for everything Git considers text. The repo is authored on Windows
+# (CRLF), and CRLF inside Dockerfile heredocs breaks `/bin/sh` (`set -e\r`).
+* text=auto eol=lf
+
+# Shell scripts and Dockerfile: LF is mandatory, not just preferred.
+*.sh text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf
+
+# Build artefacts / binaries must never be renormalised.
+*.pdf binary
+*.gguf binary
+*.png binary
+*.jpg binary
+*.zip binary
