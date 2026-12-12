@@ -1,42 +1,42 @@
-#!/usr/bin/bash
+#!/usr/bin/env bash
+# Local build for Windows (Git Bash) with CUDA and MSVC.
+# The Linux and Docker build uses scripts/build_llama.sh instead.
+#
+# Overrides (optional):
+#   CUDA_NVCC   path to nvcc.exe (default: CUDA v13.3)
+#   CUDA_ARCH   semicolon-separated SM list (default: 86;89)
 set -euo pipefail
 
-# --- 1. Clone llama.cpp (pinned to a specific commit for reproducibility) ---
-LLAMA_CPP_COMMIT="5bda51bfbc62e64193221e639f6ad4e08767d760"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CUDA_NVCC="${CUDA_NVCC:-C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.3/bin/nvcc.exe}"
+CUDA_ARCH="${CUDA_ARCH:-86;89}"
+
+# --- 1. llama.cpp source, pinned (shared with the Docker build) ---------
+LLAMA_CPP_COMMIT="$(cat "$SCRIPT_DIR/llama_commit.txt")"
 
 if [ ! -d "llama.cpp" ]; then
     git clone https://github.com/ggml-org/llama.cpp.git
 fi
 git -C llama.cpp fetch origin "$LLAMA_CPP_COMMIT"
 git -C llama.cpp checkout "$LLAMA_CPP_COMMIT"
-# Clean any potentially broken build folder (e.g. interrupted setup script)
+# Remove a possibly broken build folder (e.g. From an interrupted run).
 rm -rf llama.cpp/build
 
-# --- 2. Download model(s) ---
-mkdir -p models
+# --- 2. Model (shared with the Docker build) ----------------------------
+bash "$SCRIPT_DIR/fetch_model.sh" models
 
-MODEL_URL="https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf?download=true"
-MODEL_FILE="models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
-
-if [ ! -f "$MODEL_FILE" ]; then
-    curl -L "$MODEL_URL" -o "$MODEL_FILE"
-else
-    echo "Model already present at $MODEL_FILE, skipping download."
-fi
-
-# --- 4. Install uv and activate venv ---
-pip install uv
-uv venv --clear
-uv pip install -e ".[dev]"
+# --- 3. Python environment ----------------------------------------------
+# `uv sync` creates .venv and installs the project and its dev group.
+# Activation is not needed: the README runs everything through `uv run`.
 uv sync
-source venv/Scripts/activate
 
-# --- 5. Install cmake and build llama.cpp with CUDA support ---
+# --- 4. Build tools ------------------------------------------------------
 uv tool install cmake
-pip install ninja
+uv tool install ninja
 
-# Find vcvars64.bat for the MSVC toolchain.
+# --- 5. Find the MSVC toolchain -----------------------------------------
 VCVARS_BAT=""
+# Check for microsoft c++ to ensure cmake can work
 for edition in Community Professional BuildTools Enterprise; do
     candidate="C:/Program Files/Microsoft Visual Studio/2022/${edition}/VC/Auxiliary/Build/vcvars64.bat"
     if [ -f "$candidate" ]; then
@@ -45,16 +45,23 @@ for edition in Community Professional BuildTools Enterprise; do
     fi
 done
 
+# Final CMAKE and CUDA install check
 if [ -z "$VCVARS_BAT" ]; then
-    echo "ERROR: Visual Studio 2022 vcvars64.bat not found. CUDA build requires MSVC." >&2
+    echo "ERROR: Visual Studio 2022 vcvars64.bat not found. The CUDA build requires MSVC." >&2
+    exit 1
+fi
+if [ ! -f "$CUDA_NVCC" ]; then
+    echo "ERROR: nvcc not found at $CUDA_NVCC. Set CUDA_NVCC to override." >&2
     exit 1
 fi
 
 echo "Using vcvars64.bat: $VCVARS_BAT"
+echo "Using nvcc: $CUDA_NVCC"
 
-# Build with Ninja generator to avoid CMake 4.4 VS-generator CUDA issues.
-# CL=/FS prevents PDB file contention during parallel MSVC compilation.
-cmd /c "call \"$VCVARS_BAT\" >nul 2>&1 && set CL=/FS && uvx cmake -B llama.cpp/build -S llama.cpp -G Ninja -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=\"86;89\" -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DCMAKE_CUDA_COMPILER=\"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3\bin\nvcc.exe\""
+# --- 6. Build llama-server with CUDA ------------------------------------
+# Ninja avoids CMake's Visual Studio generator CUDA issues. CL=/FS prevents
+# PDB contention during parallel MSVC compilation.
+cmd /c "call \"$VCVARS_BAT\" >nul 2>&1 && set CL=/FS && uvx cmake -B llama.cpp/build -S llama.cpp -G Ninja -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=\"$CUDA_ARCH\" -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DCMAKE_CUDA_COMPILER=\"$CUDA_NVCC\""
 cmd /c "call \"$VCVARS_BAT\" >nul 2>&1 && set CL=/FS && uvx cmake --build llama.cpp/build --target llama-server --config Release"
 
 echo "Setup complete. CUDA build done."
