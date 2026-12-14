@@ -121,6 +121,24 @@ Relevant chunks are chosen by lexical overlap between the question and each
 chunk. That is a cheap heuristic rather than semantic search; it is fast and
 works well at this scale, but it is not an embedding index.
 
+## Benchmark: direct vs pipeline
+
+`benchmark.py` compares two arms on a PDF (or `.txt`):
+
+- **direct**: one streaming `/v1/chat/completions` request with the whole extracted
+  text and the plain prompt `summarise the following`; no `max_tokens`, no
+  temperature, no system prompt. This is the unmodified UI-style baseline.
+- **pipeline**: the real `summarise()` path (`extract_text` → `chunk_text` →
+  `chunk_summarise` → `reduce_many_summaries`), with timings instrumented around
+  the existing calls. Its caps stay inside `cli_summariser`; measurement only.
+
+```bash
+uv run python benchmark.py --pdf biomechanics.pdf
+```
+
+**Findings**
+Across tested documents (~48.4k prompt tokens), chunking reduces median per-call time-to-first-token by up to 18x (12.55s to 0.70s) and per-token total generation time by up to 6x (46.6 ms/tok to 7.9 ms/tok), while keeping final output bounded to 500 tokens. However, total wall-clock duration increases by up to 1.66x (13.68s vs. 8.25s on ~11.5k tokens; 42.85s vs. 27.98s on ~48.4k tokens) due to making up to 21 LLM calls and generating up to 5,405 aggregate completion tokens.
+
 ## Dependencies
 
 - `click`: For building the command-line interface.
