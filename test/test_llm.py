@@ -276,6 +276,38 @@ class TestStartServer:
             "on",
         ]
 
+    def test_cpu_command_can_disable_prompt_cache(self, fake_binaries):
+        _exe, _ = fake_binaries
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm.os, "cpu_count", return_value=8),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(
+                model_path="model.gguf",
+                port="1234",
+                host="0.0.0.0",
+                temp="0.5",
+                no_cache_prompt=True,
+            )
+
+        cmd = mock_popen.call_args.args[0]
+        assert "--no-cache-prompt" in cmd
+        assert "--cache-prompt" not in cmd
+
+    def test_custom_n_predict_overrides_default_token_limit(self, fake_binaries):
+        _exe, _ = fake_binaries
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(model_path="model.gguf", n_predict="-1")
+
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[cmd.index("-n") + 1] == "-1"
+
     @pytest.mark.parametrize(
         "cpu_count, expected_threads",
         [(16, "8"), (8, "4"), (2, "1"), (1, "1"), (None, "4")],
