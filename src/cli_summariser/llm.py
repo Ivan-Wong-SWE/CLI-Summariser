@@ -114,6 +114,8 @@ def start_server(
     temp: str = "0.2",
     rea: str = "off",
     timeout: float | None = 300,
+    no_cache_prompt: bool = False,
+    n_predict: str = "512",
 ):
     if not LLAMA_SERVER_EXE.exists():
         raise LlmError(f"llama-server.exe not found at {LLAMA_SERVER_EXE}")
@@ -145,11 +147,14 @@ def start_server(
         temp,
         "--cache-prompt",
         "-n",
-        "512",
+        str(n_predict),
         "-cb",
         "-c",
         str(native_ctx),
     ]
+
+    if no_cache_prompt:
+        cmd[cmd.index("--cache-prompt")] = "--no-cache-prompt"
 
     if use_gpu:
         cmd.extend(
