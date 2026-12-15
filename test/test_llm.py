@@ -276,38 +276,6 @@ class TestStartServer:
             "on",
         ]
 
-    def test_cpu_command_can_disable_prompt_cache(self, fake_binaries):
-        _exe, _ = fake_binaries
-        with (
-            patch.object(llm, "has_compatible_gpu", return_value=False),
-            patch.object(llm.os, "cpu_count", return_value=8),
-            patch.object(llm, "_get_native_context_size", return_value=131072),
-            patch(POPEN) as mock_popen,
-        ):
-            llm.start_server(
-                model_path="model.gguf",
-                port="1234",
-                host="0.0.0.0",
-                temp="0.5",
-                no_cache_prompt=True,
-            )
-
-        cmd = mock_popen.call_args.args[0]
-        assert "--no-cache-prompt" in cmd
-        assert "--cache-prompt" not in cmd
-
-    def test_custom_n_predict_overrides_default_token_limit(self, fake_binaries):
-        _exe, _ = fake_binaries
-        with (
-            patch.object(llm, "has_compatible_gpu", return_value=False),
-            patch.object(llm, "_get_native_context_size", return_value=131072),
-            patch(POPEN) as mock_popen,
-        ):
-            llm.start_server(model_path="model.gguf", n_predict="-1")
-
-        cmd = mock_popen.call_args.args[0]
-        assert cmd[cmd.index("-n") + 1] == "-1"
-
     @pytest.mark.parametrize(
         "cpu_count, expected_threads",
         [(16, "8"), (8, "4"), (2, "1"), (1, "1"), (None, "4")],
@@ -574,7 +542,8 @@ class TestReduceManySummaries:
         content = session.post.call_args.kwargs["json"]["messages"][1]["content"]
         expected_block = "SUMMARY 1:\nfirst\n\nSUMMARY 2:\nsecond\n\nSUMMARY 3:\nthird"
         assert content == llm.COMBINE_PROMPT_TEMPLATE.format(
-            summaries_block=expected_block
+            summaries_block=expected_block,
+            target_words=max(50, int(llm.MIN_FINAL_REDUCE_TOKENS * 0.75)),
         )
 
     def test_single_summary(self):
@@ -593,7 +562,10 @@ class TestReduceManySummaries:
 
         assert result == "nothing"
         content = session.post.call_args.kwargs["json"]["messages"][1]["content"]
-        assert content == llm.COMBINE_PROMPT_TEMPLATE.format(summaries_block="")
+        assert content == llm.COMBINE_PROMPT_TEMPLATE.format(
+            summaries_block="",
+            target_words=max(50, int(llm.MIN_FINAL_REDUCE_TOKENS * 0.75)),
+        )
 
     def test_sends_expected_payload_settings(self):
         session = _session_returning("merged")
@@ -606,7 +578,22 @@ class TestReduceManySummaries:
             "content": llm.SYSTEM_ROLE_CONTENT_PROMPT,
         }
         assert payload["temperature"] == 0.1
-        assert payload["max_tokens"] == 500
+        assert payload["max_tokens"] == 313
+
+    def test_scales_max_tokens_with_source_tokens_and_supports_override(self):
+        session = _session_returning("merged")
+
+        llm.reduce_many_summaries(["a"], session, source_tokens=48_000, is_final=True)
+        large_max = session.post.call_args.kwargs["json"]["max_tokens"]
+
+        llm.reduce_many_summaries(["a"], session, source_tokens=1_000, is_final=True)
+        small_max = session.post.call_args.kwargs["json"]["max_tokens"]
+
+        llm.reduce_many_summaries(["a"], session, max_tokens=777)
+        explicit_max = session.post.call_args.kwargs["json"]["max_tokens"]
+
+        assert large_max > small_max
+        assert explicit_max == 777
 
     def test_uses_custom_chat_url(self):
         session = _session_returning("merged")
@@ -628,6 +615,42 @@ class TestReduceManySummaries:
 
         with pytest.raises(ConnectionError):
             llm.reduce_many_summaries(["a"], session)
+
+
+class TestComputeReduceBudget:
+    def test_final_budget_scales_sublinearly_with_source_tokens(self):
+        small_target, small_max = llm._compute_reduce_budget(
+            300, source_tokens=1_000, is_final=True
+        )
+        med_target, med_max = llm._compute_reduce_budget(
+            1_200, source_tokens=11_500, is_final=True
+        )
+        large_target, large_max = llm._compute_reduce_budget(
+            3_400, source_tokens=48_400, is_final=True
+        )
+        huge_target, huge_max = llm._compute_reduce_budget(
+            8_000, source_tokens=1_000_000, is_final=True
+        )
+
+        assert small_target == llm.MIN_FINAL_REDUCE_TOKENS
+        assert small_target < med_target < large_target < huge_target
+        assert huge_target == llm.MAX_FINAL_REDUCE_TOKENS
+        assert small_max > small_target
+        assert med_max > med_target
+        assert large_max > large_target
+        assert huge_max > huge_target
+
+    def test_intermediate_budget_compresses_input(self):
+        target, max_tok = llm._compute_reduce_budget(1_200, is_final=False)
+        assert target == 540
+        assert max_tok == 675
+
+    def test_clamps_to_context_window_headroom(self):
+        target, max_tok = llm._compute_reduce_budget(
+            1_400, source_tokens=50_000, is_final=True, context_tokens=2_048
+        )
+        assert max_tok == 136
+        assert target == 136
 
 
 # ---------------------------------------------------------------------------

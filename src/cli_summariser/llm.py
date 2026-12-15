@@ -1,3 +1,4 @@
+import math
 import os
 import platform
 import re
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from requests import Session
 
-from .chunking import quiet_llama_cpp
+from .chunking import quiet_llama_cpp, token_count
 
 url = "http://127.0.0.1:8080/models"
 
@@ -114,8 +115,6 @@ def start_server(
     temp: str = "0.2",
     rea: str = "off",
     timeout: float | None = 300,
-    no_cache_prompt: bool = False,
-    n_predict: str = "512",
 ):
     if not LLAMA_SERVER_EXE.exists():
         raise LlmError(f"llama-server.exe not found at {LLAMA_SERVER_EXE}")
@@ -147,14 +146,11 @@ def start_server(
         temp,
         "--cache-prompt",
         "-n",
-        str(n_predict),
+        "512",
         "-cb",
         "-c",
         str(native_ctx),
     ]
-
-    if no_cache_prompt:
-        cmd[cmd.index("--cache-prompt")] = "--no-cache-prompt"
 
     if use_gpu:
         cmd.extend(
@@ -268,21 +264,79 @@ def chunk_summarise(
 
 
 REDUCE_COMBINE_TOKEN_LIMIT = 1500
+MIN_FINAL_REDUCE_TOKENS = 250
+MAX_FINAL_REDUCE_TOKENS = 2000
+MIN_INTERMEDIATE_REDUCE_TOKENS = 200
+MAX_INTERMEDIATE_REDUCE_TOKENS = 700
+REDUCE_PROMPT_OVERHEAD_TOKENS = 512
 
-COMBINE_PROMPT_TEMPLATE = """Merge the following summaries into a single summary. Remove duplicate information and keep only distinct facts. 
-Generate a concise output proportional to the input, include any relevant section headers
+COMBINE_PROMPT_TEMPLATE = """Merge the following summaries into a single summary. Remove duplicate information and keep only distinct facts.
+Generate a concise output proportional to the input (target roughly {target_words} words), include any relevant section headers
 
 {summaries_block}"""
+
+
+def _clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(high, value))
+
+
+def _compute_reduce_budget(
+    batch_tokens: int,
+    *,
+    source_tokens: int | None = None,
+    is_final: bool = True,
+    context_tokens: int | None = None,
+) -> tuple[int, int]:
+    """Return ``(target_tokens, max_tokens)`` scaled to input size."""
+    if is_final:
+        effective_tokens = (
+            source_tokens if source_tokens is not None else max(batch_tokens, 0) * 4
+        )
+        target = _clamp(
+            int(160 + 2.2 * math.sqrt(max(effective_tokens, 0))),
+            MIN_FINAL_REDUCE_TOKENS,
+            MAX_FINAL_REDUCE_TOKENS,
+        )
+    else:
+        target = _clamp(
+            int(max(batch_tokens, 0) * 0.45),
+            MIN_INTERMEDIATE_REDUCE_TOKENS,
+            MAX_INTERMEDIATE_REDUCE_TOKENS,
+        )
+
+    max_tokens = math.ceil(target * 1.25)
+    if context_tokens is not None:
+        headroom = max(
+            64, context_tokens - batch_tokens - REDUCE_PROMPT_OVERHEAD_TOKENS
+        )
+        max_tokens = min(max_tokens, headroom)
+        target = min(target, max_tokens)
+
+    return target, max_tokens
 
 
 def reduce_many_summaries(
     summaries: list[str],
     session: Session,
     chat_url: str = "http://localhost:8080/v1/chat/completions",
+    *,
+    max_tokens: int | None = None,
+    source_tokens: int | None = None,
+    is_final: bool = True,
+    context_tokens: int | None = None,
 ) -> str:
     summaries_block = "\n\n".join(
         f"SUMMARY {i + 1}:\n{s}" for i, s in enumerate(summaries)
     )
+    batch_tokens = token_count(summaries_block) if summaries_block else 0
+    target_tokens, computed_max = _compute_reduce_budget(
+        batch_tokens,
+        source_tokens=source_tokens,
+        is_final=is_final,
+        context_tokens=context_tokens,
+    )
+    effective_max_tokens = max_tokens if max_tokens is not None else computed_max
+    target_words = max(50, int(target_tokens * 0.75))
     response = session.post(
         chat_url,
         json={
@@ -291,12 +345,13 @@ def reduce_many_summaries(
                 {
                     "role": "user",
                     "content": COMBINE_PROMPT_TEMPLATE.format(
-                        summaries_block=summaries_block
+                        summaries_block=summaries_block,
+                        target_words=target_words,
                     ),
                 },
             ],
             "temperature": 0.1,
-            "max_tokens": 500,
+            "max_tokens": effective_max_tokens,
         },
         # timeout=timeout,
     )
