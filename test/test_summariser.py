@@ -68,7 +68,9 @@ class TestSummariseReturnsEverythingNeededToPersist:
     def test_multiple_chunks_go_through_the_reduce(self, monkeypatch, session):
         _stub_pipeline(monkeypatch, chunks=["a", "b", "c"], summary="chunk summary")
         monkeypatch.setattr(
-            summariser, "_merge_reduce", lambda summaries, session: "merged summary"
+            summariser,
+            "_merge_reduce",
+            lambda summaries, session, **kwargs: "merged summary",
         )
 
         result = summariser.summarise(input="anything", session=session)
@@ -218,3 +220,60 @@ class TestMergeReduce:
 
         assert [len(call) for call in calls] == [4, 4, 3]
         assert result == " ".join(f"s{i}" for i in range(9))
+
+    def test_token_packed_groups_respect_combine_limit_and_propagate_is_final(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(summariser, "token_count", lambda text: len(text.split()))
+        recorded: list[tuple[list[str], bool, int | None, int | None]] = []
+
+        def fake_reduce(
+            summaries,
+            session,
+            *,
+            source_tokens=None,
+            is_final=True,
+            context_tokens=None,
+            **kwargs,
+        ):
+            recorded.append((list(summaries), is_final, source_tokens, context_tokens))
+            return "s"
+
+        monkeypatch.setattr(summariser, "reduce_many_summaries", fake_reduce)
+        # 5 summaries of 600 words each -> 3000 tokens > 1500 combine limit,
+        # so 2+2+1 -> [s, s, s] -> final merge of 3.
+        items = [" ".join(["w"] * 600) for _ in range(5)]
+        result = summariser._merge_reduce(
+            items, MagicMock(), source_tokens=10_000, context_tokens=4_096
+        )
+
+        assert result == "s"
+        assert [r[1] for r in recorded] == [False, False, True]
+        assert recorded[-1][2] == 10_000
+        assert recorded[-1][3] == 4_096
+
+    def test_resolve_combine_limit_scales_with_context_tokens(self):
+        assert summariser._resolve_combine_limit(None) == summariser.REDUCE_COMBINE_TOKEN_LIMIT
+        assert summariser._resolve_combine_limit(131_072) == summariser.MAX_REDUCE_COMBINE_TOKENS
+        assert summariser._resolve_combine_limit(4_096) == summariser.REDUCE_COMBINE_TOKEN_LIMIT
+
+    def test_safe_context_window_size_returns_int_and_handles_errors(self, monkeypatch):
+        monkeypatch.setattr(summariser, "_get_context_window_size", lambda: "8192")
+        assert summariser._safe_context_window_size() == 8192
+
+        def boom():
+            raise OSError("no server")
+
+        monkeypatch.setattr(summariser, "_get_context_window_size", boom)
+        assert summariser._safe_context_window_size() is None
+
+    def test_merge_reduce_raises_when_group_count_does_not_shrink(self, monkeypatch):
+        monkeypatch.setattr(summariser, "token_count", lambda text: 10_000)
+        monkeypatch.setattr(
+            summariser,
+            "_pack_reduce_groups",
+            lambda summaries, limit: [[s] for s in summaries],
+        )
+
+        with pytest.raises(SummarisationError, match="Reduce did not shrink"):
+            summariser._merge_reduce(["a", "b"], MagicMock())
