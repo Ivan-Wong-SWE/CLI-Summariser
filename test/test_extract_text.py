@@ -231,13 +231,13 @@ class _FakeReader:
 
 class TestExtractFromPdf:
     def test_success_concatenates_page_text(self):
-        """The source appends a literal 'n' (not a newline) after each page,
-        so that exact output is asserted here."""
+        """Each page is followed by a real newline, so exact output is
+        asserted here."""
         pages = [_FakePage("Hello world"), _FakePage("Second page")]
         with patch(PDF_READER, return_value=_FakeReader(pages)):
             result = et._extract_from_pdf(Path("fake.pdf"))
 
-        assert result == "Hello worldnSecond pagen"
+        assert result == "Hello world\nSecond page\n"
 
     def test_passes_the_path_to_pdfreader(self):
         pdf_path = Path("some/doc.pdf")
@@ -254,10 +254,10 @@ class TestExtractFromPdf:
             et._extract_from_pdf(Path("empty.pdf"))
 
     def test_pages_with_empty_text_still_return_the_separators(self):
-        """Because of the 'n' separator, a PDF whose pages have empty text
-        yields "n" per page and does NOT trip the empty check."""
+        """Because each page ends with a newline, a PDF whose pages have empty
+        text yields "\\n" per page and does NOT trip the empty check."""
         with patch(PDF_READER, return_value=_FakeReader([_FakePage("")])):
-            assert et._extract_from_pdf(Path("blank.pdf")) == "n"
+            assert et._extract_from_pdf(Path("blank.pdf")) == "\n"
 
     def test_raises_when_reader_construction_fails(self):
         with (
