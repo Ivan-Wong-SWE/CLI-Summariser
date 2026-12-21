@@ -214,6 +214,7 @@ class TestStartServer:
         model = tmp_path / "model.gguf"
         exe.write_bytes(b"")
         model.write_bytes(b"")
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", exe)
         monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", model)
         return exe, model
@@ -361,7 +362,7 @@ class TestStartServer:
     def test_raises_when_server_binary_missing(self, monkeypatch, tmp_path):
         monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "missing.exe")
         with pytest.raises(llm.LlmError, match="missing.exe not found at"):
-            llm.start_server()
+            llm.start_server(model_path="model.gguf")
 
     def test_raises_when_default_model_missing(self, monkeypatch, tmp_path):
         monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", tmp_path / "missing.gguf")
@@ -387,10 +388,10 @@ class TestStartServer:
     def test_popen_not_called_when_preconditions_fail(self, monkeypatch, tmp_path):
         monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "missing.exe")
         with patch(POPEN) as mock_popen, pytest.raises(llm.LlmError):
-            llm.start_server()
+            llm.start_server(model_path="model.gguf")
         mock_popen.assert_not_called()
 
-    def test_raises_llm_error_on_timeout_expired(self):
+    def test_raises_llm_error_on_timeout_expired(self, fake_binaries):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(llm, "_get_native_context_size", return_value=131072),
@@ -400,9 +401,9 @@ class TestStartServer:
             ),
             pytest.raises(llm.LlmError, match="timed out after 300s"),
         ):
-            llm.start_server()
+            llm.start_server(model_path="model.gguf")
 
-    def test_timeout_message_uses_the_timeout_argument(self):
+    def test_timeout_message_uses_the_timeout_argument(self, fake_binaries):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(llm, "_get_native_context_size", return_value=131072),
@@ -412,16 +413,16 @@ class TestStartServer:
             ),
             pytest.raises(llm.LlmError, match="timed out after 5s"),
         ):
-            llm.start_server(timeout=5)
+            llm.start_server(model_path="model.gguf", timeout=5)
 
-    def test_raises_llm_error_when_popen_fails_with_oserror(self):
+    def test_raises_llm_error_when_popen_fails_with_oserror(self, fake_binaries):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(POPEN, side_effect=OSError("exec format error")),
             pytest.raises(llm.LlmError, match="Failed to execute llama serve"),
         ):
-            llm.start_server()
+            llm.start_server(model_path="model.gguf")
 
     # -- GPU offload warning tests --
 

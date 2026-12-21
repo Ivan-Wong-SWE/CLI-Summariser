@@ -129,7 +129,7 @@ def start_server(
         raise LlmError(f"{LLAMA_SERVER_EXE.name} not found at {LLAMA_SERVER_EXE}")
 
     if not Path(model_path).exists():
-        raise LlmError("A --model path is required to run the llama server")
+        raise LlmError(f"Model not found at {model_path}")
 
     use_gpu = has_compatible_gpu()
 
