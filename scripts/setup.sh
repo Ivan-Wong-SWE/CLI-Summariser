@@ -3,13 +3,21 @@
 # The Linux and Docker build uses scripts/build_llama.sh instead.
 #
 # Overrides (optional):
-#   CUDA_NVCC   path to nvcc.exe (default: CUDA v13.3)
-#   CUDA_ARCH   semicolon-separated SM list (default: 86;89)
+#   CUDA_NVCC   path to nvcc.exe (auto-detected from CUDA_PATH / PATH)
+#   CUDA_ARCH   semicolon-separated SM list or 'native' (default: native)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CUDA_NVCC="${CUDA_NVCC:-C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.3/bin/nvcc.exe}"
-CUDA_ARCH="${CUDA_ARCH:-86;89}"
+if [ -z "${CUDA_NVCC:-}" ]; then
+    if [ -n "${CUDA_PATH:-}" ] && [ -f "${CUDA_PATH}/bin/nvcc.exe" ]; then
+        CUDA_NVCC="${CUDA_PATH}/bin/nvcc.exe"
+    elif command -v nvcc >/dev/null 2>&1; then
+        CUDA_NVCC="$(command -v nvcc)"
+    else
+        CUDA_NVCC="C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.3/bin/nvcc.exe"
+    fi
+fi
+CUDA_ARCH="${CUDA_ARCH:-native}"
 
 # --- 1. llama.cpp source, pinned (shared with the Docker build) ---------
 LLAMA_CPP_COMMIT="$(cat "$SCRIPT_DIR/llama_commit.txt")"
@@ -61,7 +69,7 @@ echo "Using nvcc: $CUDA_NVCC"
 # --- 6. Build llama-server with CUDA ------------------------------------
 # Ninja avoids CMake's Visual Studio generator CUDA issues. CL=/FS prevents
 # PDB contention during parallel MSVC compilation.
-cmd /c "call \"$VCVARS_BAT\" >nul 2>&1 && set CL=/FS && uvx cmake -B llama.cpp/build -S llama.cpp -G Ninja -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=\"$CUDA_ARCH\" -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DCMAKE_CUDA_COMPILER=\"$CUDA_NVCC\""
+cmd /c "call \"$VCVARS_BAT\" >nul 2>&1 && set CL=/FS && uvx cmake -B llama.cpp/build -S llama.cpp -G Ninja -DBUILD_SHARED_LIBS=ON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=\"$CUDA_ARCH\" -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DCMAKE_CUDA_COMPILER=\"$CUDA_NVCC\""
 cmd /c "call \"$VCVARS_BAT\" >nul 2>&1 && set CL=/FS && uvx cmake --build llama.cpp/build --target llama-server --config Release"
 
 echo "Setup complete. CUDA build done."

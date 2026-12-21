@@ -166,6 +166,14 @@ class TestHasCudaSupport:
         with patch.object(llm.platform, "system", return_value="Linux"):
             assert llm._has_cuda_support() is True
 
+    def test_binary_and_cuda_lib_names_by_os(self):
+        with patch.object(llm.platform, "system", return_value="Windows"):
+            assert llm._llama_server_binary_name() == "llama-server.exe"
+            assert llm._cuda_library_name() == "ggml-cuda.dll"
+        with patch.object(llm.platform, "system", return_value="Linux"):
+            assert llm._llama_server_binary_name() == "llama-server"
+            assert llm._cuda_library_name() == "libggml-cuda.so"
+
 
 # ---------------------------------------------------------------------------
 # start_server()
@@ -173,7 +181,12 @@ class TestHasCudaSupport:
 
 
 def _base_cmd(
-    exe, model="model.gguf", port="1234", host="0.0.0.0", temp="0.5", ctx=131072
+    exe,
+    model="model.gguf",
+    port="1234",
+    host="0.0.0.0",
+    temp="0.5",
+    ctx=llm.DEFAULT_MAX_CTX,
 ):
     return [
         str(exe),
@@ -201,6 +214,7 @@ class TestStartServer:
         model = tmp_path / "model.gguf"
         exe.write_bytes(b"")
         model.write_bytes(b"")
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", exe)
         monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", model)
         return exe, model
@@ -307,8 +321,8 @@ class TestStartServer:
         assert cmd[cmd.index("--host") + 1] == "127.0.0.1"
         assert cmd[cmd.index("--temp") + 1] == "0.2"
 
-    def test_uses_native_context_size_from_model(self):
-        """start_server must use the model's native context, not a hardcoded value."""
+    def test_uses_bounded_context_size_from_model(self):
+        """start_server caps native context at DEFAULT_MAX_CTX to prevent VRAM OOM."""
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(
@@ -320,36 +334,64 @@ class TestStartServer:
 
         mock_ctx.assert_called_once_with("model.gguf")
         cmd = mock_popen.call_args.args[0]
-        assert cmd[cmd.index("-c") + 1] == "131072"
+        assert cmd[cmd.index("-c") + 1] == str(llm.DEFAULT_MAX_CTX)
+
+    def test_uses_native_context_when_smaller_than_cap(self):
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm, "_get_native_context_size", return_value=4096),
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[cmd.index("-c") + 1] == "4096"
+
+    def test_respects_max_ctx_env_override(self, monkeypatch):
+        monkeypatch.setenv("CLI_SUMMARISER_MAX_CTX", "16384")
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm, "_get_native_context_size", return_value=131072),
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(model_path="model.gguf")
+
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[cmd.index("-c") + 1] == "16384"
 
     def test_raises_when_server_binary_missing(self, monkeypatch, tmp_path):
         monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "missing.exe")
-        with pytest.raises(llm.LlmError, match="llama-server.exe not found at"):
-            llm.start_server()
+        with pytest.raises(llm.LlmError, match="missing.exe not found at"):
+            llm.start_server(model_path="model.gguf")
 
     def test_raises_when_default_model_missing(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", tmp_path / "missing.gguf")
-        with pytest.raises(llm.LlmError, match="model path is required"):
-            llm.start_server()
+        missing_model = tmp_path / "missing.gguf"
+        with pytest.raises(llm.LlmError, match="Model not found at"):
+            llm.start_server(model_path=missing_model)
 
-    def test_model_existence_check_uses_default_path_not_argument(
+    def test_accepts_custom_model_when_default_model_is_missing(
         self, monkeypatch, tmp_path
     ):
-        """Quirk: the check is on DEFAULT_MODEL_PATH, so a valid `model_path`
-        argument doesn't help when the default file is missing."""
-        custom = tmp_path / "custom.gguf"
-        custom.write_bytes(b"")
+        custom_model = tmp_path / "custom.gguf"
+        custom_model.write_bytes(b"")
         monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", tmp_path / "missing.gguf")
-        with pytest.raises(llm.LlmError, match="model path is required"):
-            llm.start_server(model_path=custom)
+        with (
+            patch.object(llm, "has_compatible_gpu", return_value=False),
+            patch.object(llm, "_get_native_context_size", return_value=4096),
+            patch(POPEN) as mock_popen,
+        ):
+            llm.start_server(model_path=custom_model)
+
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[cmd.index("-m") + 1] == str(custom_model)
 
     def test_popen_not_called_when_preconditions_fail(self, monkeypatch, tmp_path):
         monkeypatch.setattr(llm, "LLAMA_SERVER_EXE", tmp_path / "missing.exe")
         with patch(POPEN) as mock_popen, pytest.raises(llm.LlmError):
-            llm.start_server()
+            llm.start_server(model_path="model.gguf")
         mock_popen.assert_not_called()
 
-    def test_raises_llm_error_on_timeout_expired(self):
+    def test_raises_llm_error_on_timeout_expired(self, fake_binaries):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(llm, "_get_native_context_size", return_value=131072),
@@ -359,9 +401,9 @@ class TestStartServer:
             ),
             pytest.raises(llm.LlmError, match="timed out after 300s"),
         ):
-            llm.start_server()
+            llm.start_server(model_path="model.gguf")
 
-    def test_timeout_message_uses_the_timeout_argument(self):
+    def test_timeout_message_uses_the_timeout_argument(self, fake_binaries):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(llm, "_get_native_context_size", return_value=131072),
@@ -371,16 +413,16 @@ class TestStartServer:
             ),
             pytest.raises(llm.LlmError, match="timed out after 5s"),
         ):
-            llm.start_server(timeout=5)
+            llm.start_server(model_path="model.gguf", timeout=5)
 
-    def test_raises_llm_error_when_popen_fails_with_oserror(self):
+    def test_raises_llm_error_when_popen_fails_with_oserror(self, fake_binaries):
         with (
             patch.object(llm, "has_compatible_gpu", return_value=False),
             patch.object(llm, "_get_native_context_size", return_value=131072),
             patch(POPEN, side_effect=OSError("exec format error")),
             pytest.raises(llm.LlmError, match="Failed to execute llama serve"),
         ):
-            llm.start_server()
+            llm.start_server(model_path="model.gguf")
 
     # -- GPU offload warning tests --
 
