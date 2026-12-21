@@ -18,6 +18,9 @@ url = "http://127.0.0.1:8080/models"
 MAX_PARALLEL_REQUESTS = 2
 # GPU can handle 2 parallel slots; CPU benefits from 1 to avoid context switching.
 CPU_PARALLEL_SLOTS = 1
+# Bound runtime KV cache allocation so 2 parallel GPU slots fit in 4-8 GB VRAM
+# even when the model advertises a 128k+ native context window.
+DEFAULT_MAX_CTX = 8192
 
 # Windows delivers console control events (Ctrl+C / Ctrl+Break) to every process
 # attached to the console, so give the server its own process group.
@@ -73,17 +76,24 @@ def has_compatible_gpu() -> bool:
     return False
 
 
+def _llama_server_binary_name() -> str:
+    return "llama-server.exe" if platform.system() == "Windows" else "llama-server"
+
+
+def _cuda_library_name() -> str:
+    return "ggml-cuda.dll" if platform.system() == "Windows" else "libggml-cuda.so"
+
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-LLAMA_SERVER_EXE = PROJECT_ROOT / "llama.cpp" / "build" / "bin" / "llama-server.exe"
+LLAMA_SERVER_EXE = (
+    PROJECT_ROOT / "llama.cpp" / "build" / "bin" / _llama_server_binary_name()
+)
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "Llama-3.2-1B-Instruct-Q4_K_M.gguf"
 
 
-# Check if the platform has cuda (ggml.dll for windows, libggmml.so for linux/macos)
+# Check if the platform has cuda (ggml-cuda.dll for windows, libggml-cuda.so for linux/macos)
 def _has_cuda_support() -> bool:
-    if platform.system() == "Windows":
-        return (LLAMA_SERVER_EXE.parent / "ggml-cuda.dll").exists()
-
-    return (LLAMA_SERVER_EXE.parent / "libggml-cuda.so").exists()
+    return (LLAMA_SERVER_EXE.parent / _cuda_library_name()).exists()
 
 
 # Reads the first 10 lines of the server's stderr for the startup checks, then
@@ -116,22 +126,25 @@ def start_server(
     timeout: float | None = 300,
 ):
     if not LLAMA_SERVER_EXE.exists():
-        raise LlmError(f"llama-server.exe not found at {LLAMA_SERVER_EXE}")
+        raise LlmError(f"{LLAMA_SERVER_EXE.name} not found at {LLAMA_SERVER_EXE}")
 
-    if not DEFAULT_MODEL_PATH.exists():
+    if not Path(model_path).exists():
         raise LlmError("A --model path is required to run the llama server")
 
     use_gpu = has_compatible_gpu()
 
     if use_gpu and not _has_cuda_support():
+        cuda_lib = _cuda_library_name()
         print(
             "WARNING: NVIDIA GPU detected but llama-server was not built with "
-            "CUDA support (no ggml-cuda.dll found). GPU offloading (-ngl 999) "
+            f"CUDA support (no {cuda_lib} found). GPU offloading (-ngl 999) "
             "will be silently ignored. Rebuild llama.cpp with -DGGML_CUDA=ON.",
             file=sys.stderr,
         )
 
     native_ctx = _get_native_context_size(model_path)
+    max_ctx = int(os.environ.get("CLI_SUMMARISER_MAX_CTX", str(DEFAULT_MAX_CTX)))
+    ctx_size = min(native_ctx, max_ctx)
 
     cmd: list[str] = [
         str(LLAMA_SERVER_EXE),
@@ -148,7 +161,7 @@ def start_server(
         "512",
         "-cb",
         "-c",
-        str(native_ctx),
+        str(ctx_size),
     ]
 
     if use_gpu:

@@ -28,10 +28,10 @@ uv run cli-summariser
 
 ```bash
 docker compose --profile cpu build
-docker compose --profile cpu up
+docker compose --profile cpu run --rm cli
 ```
 
-The container reports healthy once `http://localhost:8080/health` responds (allow about 30–60 seconds).
+The CLI starts `llama-server` on loopback (`127.0.0.1:8080`) inside the container for the duration of your interactive session and shuts it down when you exit.
 
 ### Docker (GPU / CUDA, Linux only)
 
@@ -40,7 +40,8 @@ Requires `nvidia-container-toolkit`. Place the model in `./models` first:
 ```bash
 mkdir -p models
 cp /path/to/Llama-3.2-1B-Instruct-Q4_K_M.gguf models/
-docker compose --profile gpu up --build
+docker compose --profile gpu build
+docker compose --profile gpu run --rm cli-gpu
 ```
 
 ## Configuration
@@ -48,8 +49,9 @@ docker compose --profile gpu up --build
 | Setting | Default |
 | --- | --- |
 | Model file | `models/Llama-3.2-1B-Instruct-Q4_K_M.gguf` |
-| llama-server host (`CLI_SUMMARISER_HOST`) | `127.0.0.1` locally, `0.0.0.0` in Docker |
+| llama-server host | `127.0.0.1` (loopback only) |
 | llama-server port | `8080` |
+| Max context cap (`CLI_SUMMARISER_MAX_CTX`) | `8192` |
 | Database (`CLI_SUMMARISER_DB_PATH`) | `summaries.db` locally, `/app/data/summaries.db` in Docker |
 
 ## Dependencies

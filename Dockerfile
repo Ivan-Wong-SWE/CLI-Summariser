@@ -13,9 +13,13 @@
 #
 # Runtime contract (see src/cli_summariser/llm.py):
 #   PROJECT_ROOT          = Path(__file__).resolve().parents[2]  -> /app
-#   PROJECT_ROOT/llama.cpp/build/bin/llama-server.exe   (hard-coded .exe)
+#   PROJECT_ROOT/llama.cpp/build/bin/llama-server       (POSIX binary)
 #   PROJECT_ROOT/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf
 #   PROJECT_ROOT/pyproject.toml + uv.lock
+#
+# Execution model: Interactive CLI. `cli.py` owns the TTY session and manages
+# the local loopback llama-server child process (127.0.0.1:8080) for the life
+# of the session.
 #
 # Shared with the local setup (single source of truth):
 #   scripts/llama_commit.txt  pinned llama.cpp commit
@@ -27,7 +31,8 @@
 ARG LLAMA_CPP_COMMIT=""
 ARG GGML_CUDA=OFF
 ARG GGML_METAL=OFF
-ARG CUDA_ARCH="86;89"
+ARG GGML_NATIVE=OFF
+ARG CUDA_ARCH="75;80;86;89;90"
 # Empty means "use the defaults in scripts/fetch_model.sh".
 ARG MODEL_URL=""
 ARG MODEL_FILE=""
@@ -81,6 +86,7 @@ ENV PATH="/app/.venv/bin:${PATH}"
 ARG LLAMA_CPP_COMMIT
 ARG GGML_CUDA
 ARG GGML_METAL
+ARG GGML_NATIVE
 ARG CUDA_ARCH
 COPY scripts/build_llama.sh scripts/llama_commit.txt /app/scripts/
 RUN set -eux; \
@@ -91,6 +97,7 @@ RUN set -eux; \
     LLAMA_CPP_COMMIT="${commit}" \
     GGML_CUDA="${GGML_CUDA}" \
     GGML_METAL="${GGML_METAL}" \
+    GGML_NATIVE="${GGML_NATIVE}" \
     CUDA_ARCH="${CUDA_ARCH}" \
     bash /app/scripts/build_llama.sh
 
@@ -137,7 +144,7 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY .python-version pyproject.toml uv.lock ./
 COPY --from=builder /app/src ./src
-# llama-server.exe (+ libggml-cuda.so for the GPU image).
+# llama-server (+ libggml-cuda.so for the GPU image).
 COPY --from=builder /app/llama.cpp/build/bin /app/llama.cpp/build/bin
 # Model: baked into the cpu image; an empty mount point for the gpu profile.
 COPY --from=builder /app/models /app/models
@@ -150,21 +157,14 @@ ENV PATH="/app/.venv/bin:${PATH}"
 ENV LD_LIBRARY_PATH="/app/llama.cpp/build/bin:${LD_LIBRARY_PATH:-}"
 # Matches the README configuration table.
 ENV CLI_SUMMARISER_DB_PATH=/app/data/summaries.db
-ENV CLI_SUMMARISER_HOST=0.0.0.0
 ENV PYTHONUNBUFFERED=1
 
 RUN set -eux; \
     mkdir -p /app/data; \
-    chmod 0755 /app/llama.cpp/build/bin/llama-server.exe; \
+    chmod 0755 /app/llama.cpp/build/bin/llama-server; \
     if [ -f /app/llama.cpp/build/bin/libggml-cuda.so ]; then \
         chmod 0755 /app/llama.cpp/build/bin/libggml-cuda.so; \
     fi
-
-EXPOSE 8080
-
-# Reports healthy once the CLI has started llama-server and /health answers.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=5 \
-    CMD curl -fsS http://127.0.0.1:8080/health || exit 1
 
 # `uv run --no-sync` reuses the venv built at image build time and makes no
 # network call at container start.

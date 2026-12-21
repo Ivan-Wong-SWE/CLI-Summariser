@@ -4,17 +4,15 @@
 #   cpu  -> CPU-only image. Works on Linux, macOS (Docker Desktop), and Windows.
 #   gpu  -> CUDA image. Linux with an NVIDIA GPU and nvidia-container-toolkit.
 #
-# Build and run:
+# Build and run (interactive CLI):
 #   CPU:  docker compose --profile cpu build
-#         docker compose --profile cpu up
+#         docker compose --profile cpu run --rm cli
 #   GPU:  docker compose --profile gpu build
-#         docker compose --profile gpu up
+#         docker compose --profile gpu run --rm cli-gpu
 #
-# The CLI launches llama-server on 0.0.0.0:8080 inside the container and the
-# container reports healthy once /health answers. Port 8080 is published, so
-# http://localhost:8080 is the API endpoint.
-#
-# Only one profile can run at a time: both publish host port 8080.
+# The CLI owns the interactive TTY session and launches llama-server on
+# 127.0.0.1:8080 inside the container, terminating it when the session exits.
+# Port 8080 is not published to the host.
 #
 # macOS: use the cpu profile. CUDA is Linux-only, and the image does not use
 # Apple's GPU (Metal).
@@ -34,14 +32,13 @@ services:
     image: cli-summariser:cpu
     # Reaps the llama-server child process when the container stops.
     init: true
-    ports:
-      - "8080:8080"
+    stdin_open: true
+    tty: true
     volumes:
       # Keep the SQLite summary store across container restarts.
       - summaries:/app/data
     environment:
       - CLI_SUMMARISER_DB_PATH=/app/data/summaries.db
-      - CLI_SUMMARISER_HOST=0.0.0.0
 
   # ---------------------------------------------------------------- GPU ----
   # The model is not baked in. Place the GGUF in ./models on the host; it is
@@ -53,11 +50,13 @@ services:
       dockerfile: Dockerfile
       args:
         GGML_CUDA: "ON"
-        BUILDER_BASE: nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04
+        BUILDER_BASE: nvidia/cuda:12.8.1-devel-ubuntu24.04
         RUNTIME_BASE: nvidia/cuda:12.8.1-runtime-ubuntu24.04
         DOWNLOAD_MODEL: "false"
     image: cli-summariser:gpu
     init: true
+    stdin_open: true
+    tty: true
     # Device form for compatibility with older Compose. Requires the host to
     # have nvidia-container-toolkit installed.
     deploy:
@@ -67,14 +66,11 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-    ports:
-      - "8080:8080"
     volumes:
       - ./models:/app/models
       - summaries:/app/data
     environment:
       - CLI_SUMMARISER_DB_PATH=/app/data/summaries.db
-      - CLI_SUMMARISER_HOST=0.0.0.0
 
 volumes:
   summaries:
