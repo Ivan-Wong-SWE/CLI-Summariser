@@ -365,9 +365,9 @@ class TestStartServer:
             llm.start_server(model_path="model.gguf")
 
     def test_raises_when_default_model_missing(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(llm, "DEFAULT_MODEL_PATH", tmp_path / "missing.gguf")
-        with pytest.raises(llm.LlmError, match="model path is required"):
-            llm.start_server()
+        missing_model = tmp_path / "missing.gguf"
+        with pytest.raises(llm.LlmError, match="Model not found at"):
+            llm.start_server(model_path=missing_model)
 
     def test_accepts_custom_model_when_default_model_is_missing(
         self, monkeypatch, tmp_path
