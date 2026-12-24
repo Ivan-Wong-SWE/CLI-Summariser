@@ -1,17 +1,12 @@
-# CLI Summarizer
+﻿# CLI Summarizer
 
-A convenient and resource-efficient command-line interface (CLI) for summarizing complex documents like PDFs, entire websites using local, zero-token-cost Large Language Models (LLMs) through chunking (no upload limit or external tools required! A workaround to context token limits).
+CLI Summarizer is a command-line tool for summarizing PDFs, web pages, and text files with local GGUF language models. It chunks long inputs to work within model context limits and stores summaries and source text locally for follow-up questions.
 
-This project demonstrates a full, end-to-end MLOps pipeline designed for maximum efficiency and minimal cost (free minus electricity).
+## Features
 
-## (Future) Features & Achievements
-
-This solution showcases skills in data pipeline engineering and optimized AI deployment:
-
-*   **Edge AI Integration:** Designed an end-to-end, costless token AI pipeline by integrating local LLM inference (`llama.cpp`) with external data parsers, displaying expertise in working with high-performing models under resource constrained conditions.
-*   **Automation & Workflow Design:** Created an end-to-end solution through Python scripting for automating the multi-step data processing workflow (Input Data → Text Extraction → Chunking → Batch Summarise → LLM Summarization), drastically saving the data handling time.
-*   **System Optimization:** Built the solution with efficiency as the key design principle, using local, quantized models (GGUF) instead of cloud-based API calls, which would introduce token cost and latency variables.
-*   **Data Pipeline Engineering:** Gained experience with the entire data pipeline from unstructured data (e.g., PDF, Website) to extraction stages and finally to the LLM processing stage.
+* Built a Python CLI that extracts text from PDFs, web pages, and local files, then summarizes long inputs with a local GGUF model using chunking and map/reduce.
+* Added SQLite persistence for summaries and source chunks, enabling users to revisit summaries and ask questions against saved source material.
+* Packaged CPU and CUDA deployment paths with Docker Compose and scripts for building or fetching the local inference runtime.
 
 ## How to Get Started
 
