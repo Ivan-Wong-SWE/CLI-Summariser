@@ -14,7 +14,9 @@ from requests import Session
 
 from .chunking import quiet_llama_cpp, token_count
 
-url = "http://127.0.0.1:8080/models"
+SERVER_PORT = os.environ.get("CLI_SUMMARISER_PORT", "8080")
+url = f"http://127.0.0.1:{SERVER_PORT}/models"
+CHAT_URL = f"http://localhost:{SERVER_PORT}/v1/chat/completions"
 
 MAX_PARALLEL_REQUESTS = 2
 # GPU can handle 2 parallel slots; CPU benefits from 1 to avoid context switching.
@@ -120,7 +122,7 @@ def _read_startup_stderr(process: subprocess.Popen, timeout: float = 1.0) -> str
 
 def start_server(
     model_path: Path = DEFAULT_MODEL_PATH,
-    port: str = "8080",
+    port: str = SERVER_PORT,
     host: str = "127.0.0.1",
     temp: str = "0.2",
     rea: str = "off",
@@ -257,7 +259,7 @@ SUMMARY:"""
 def chunk_summarise(
     chunk: str,
     session: Session,
-    chat_url: str = "http://localhost:8080/v1/chat/completions",
+    chat_url: str = CHAT_URL,
 ) -> str:
     response = session.post(
         chat_url,
@@ -389,7 +391,7 @@ def answer_question(
     question: str,
     context: str,
     session: Session,
-    chat_url: str = "http://localhost:8080/v1/chat/completions",
+    chat_url: str = CHAT_URL,
 ) -> str:
     response = session.post(
         chat_url,
@@ -416,7 +418,7 @@ import json
 
 
 def wait_for_server(
-    url: str = "http://127.0.0.1:8080/health",
+    url: str = f"http://127.0.0.1:{SERVER_PORT}/health",
     timeout: float = 30.0,
     interval: float = 1.0,
 ) -> bool:

@@ -6,7 +6,7 @@ import requests
 from cli_summariser import llm, query
 from cli_summariser.store import Database
 
-CHAT_URL = "http://localhost:8080/v1/chat/completions"
+CHAT_URL = llm.CHAT_URL
 
 QUESTION = "where is ATP made?"
 

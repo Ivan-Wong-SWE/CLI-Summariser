@@ -98,7 +98,7 @@ def _token_len(text: str) -> int:
     return token_count(text)
 
 
-model_url = "http://127.0.0.1:8080/models"
+model_url = f"http://127.0.0.1:{os.environ.get('CLI_SUMMARISER_PORT', '8080')}/models"
 
 
 def _get_context_window_size(url: str = model_url):
@@ -181,7 +181,7 @@ def _split_sentence_or_by_token(paragraph: str, max_tokens: int):
 
 
 def chunk_text(text: str) -> list[str]:
-    max_tokens = int(_get_context_window_size("http://127.0.0.1:8080/models"))
+    max_tokens = int(_get_context_window_size(model_url))
 
     if not text or not text.strip():
         return []

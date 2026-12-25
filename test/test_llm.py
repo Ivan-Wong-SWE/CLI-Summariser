@@ -11,7 +11,7 @@ import pytest
 
 from cli_summariser import llm
 
-CHAT_URL = "http://localhost:8080/v1/chat/completions"
+CHAT_URL = llm.CHAT_URL
 POPEN = "cli_summariser.llm.subprocess.Popen"
 URLOPEN = "cli_summariser.llm.urllib.request.urlopen"
 
@@ -317,7 +317,7 @@ class TestStartServer:
             llm.start_server(model_path="model.gguf")
 
         cmd = mock_popen.call_args.args[0]
-        assert cmd[cmd.index("--port") + 1] == "8080"
+        assert cmd[cmd.index("--port") + 1] == llm.SERVER_PORT
         assert cmd[cmd.index("--host") + 1] == "127.0.0.1"
         assert cmd[cmd.index("--temp") + 1] == "0.2"
 
@@ -706,7 +706,9 @@ class TestWaitForServer:
     def test_returns_true_when_health_is_ok(self):
         with patch(URLOPEN, return_value=_health_response()) as mock_urlopen:
             assert llm.wait_for_server() is True
-        mock_urlopen.assert_called_once_with("http://127.0.0.1:8080/health")
+        mock_urlopen.assert_called_once_with(
+            f"http://127.0.0.1:{llm.SERVER_PORT}/health"
+        )
 
     def test_uses_custom_url(self):
         with patch(URLOPEN, return_value=_health_response()) as mock_urlopen:

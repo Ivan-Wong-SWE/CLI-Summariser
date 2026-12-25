@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from requests import RequestException, Session
 
-from .llm import answer_question
+from .llm import CHAT_URL, answer_question
 from .retrieval import (
     RETRIEVAL_MAX_BYTES,
     SEARCH_SLACK,
@@ -48,7 +48,7 @@ def ask(
     question: str,
     db: Database | None = None,
     session: Session | None = None,
-    chat_url: str = "http://localhost:8080/v1/chat/completions",
+    chat_url: str = CHAT_URL,
     max_bytes: int = RETRIEVAL_MAX_BYTES,
 ) -> str:
     """Answer ``question`` from the stored source, cached when possible.
