@@ -10,7 +10,7 @@ import pytest
 from cli_summariser import chunking
 
 CHUNKING_PATH = "src/cli_summariser/chunking.py"
-DEFAULT_URL = "http://127.0.0.1:8080/models"
+DEFAULT_URL = chunking.model_url
 
 
 class _FakeUrlResponse:
