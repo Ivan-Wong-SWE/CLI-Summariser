@@ -3,6 +3,7 @@
 llama.cpp
 *.pdf
 *.txt
+!scripts/llama_commit.txt
 __pycache__
 .venv/
 .coverage
