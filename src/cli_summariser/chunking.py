@@ -98,9 +98,7 @@ def _token_len(text: str) -> int:
     return token_count(text)
 
 
-model_url = (
-    f"http://127.0.0.1:{os.environ.get('CLI_SUMMARISER_PORT', '8080')}/models"
-)
+model_url = f"http://127.0.0.1:{os.environ.get('CLI_SUMMARISER_PORT', '8080')}/models"
 
 
 def _get_context_window_size(url: str = model_url):
